@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:description="@string/xposed_description"
         android:icon="@android:drawable/sym_def_app_icon"
         android:label="@string/app_name"
@@ -10,18 +12,15 @@
 
         <activity
             android:name=".ui.LauncherActivity"
-            android:exported="true"
-            android:label="@string/app_name">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- Legacy markers are harmless for modern loaders and useful if you inspect the APK. -->
-        <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
-        <meta-data android:name="xposedminversion" android:value="101" />
-        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+        <!-- Modern module discovery lives entirely under META-INF/xposed/. Vector and LSPatch 1.2
+             both load the API-102 entry from java_init.list, so no classic manifest markers or
+             assets/xposed_init entry are needed. -->
     </application>
 </manifest>

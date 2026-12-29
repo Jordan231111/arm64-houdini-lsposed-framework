@@ -1,15 +1,12 @@
-# Pull request
+## Change
 
-## Summary
+Describe the user-visible outcome and the reason for the change.
 
-- Summary of changes:
+## Verification
 
-## Validation
+- [ ] Ran `python3 -m unittest discover -s tests -v`.
+- [ ] Checked affected settings across enable, disable and restart.
+- [ ] Checked package scope, cleanup and release logging where relevant.
+- [ ] Listed device coverage and checks still outstanding.
 
-- [ ] `./gradlew :app:assembleDebug :app:assembleRelease`
-- [ ] Checked target process filtering still defaults to main process only
-- [ ] Confirmed release logging remains quiet
-
-## Notes
-
-Use this template only for authorized testing. Do not include secrets, private app code, or proprietary offsets/signatures.
+Keep private app files, credentials and device identifiers out of the report.

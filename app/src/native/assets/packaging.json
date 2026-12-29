@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "target": "com.example.target",
+  "module": "com.template.lsposed",
+  "architecture": "arm64-v8a",
+  "runtime": {
+    "type": "lspatch",
+    "mode": "embedded",
+    "api": 102
+  },
+  "native": {
+    "host": null,
+    "module": "libtemplate_native.so"
+  },
+  "requires": []
+}

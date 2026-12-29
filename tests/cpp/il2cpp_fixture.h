@@ -282,7 +282,15 @@ public:
         api.field_set_value_object = [](void* receiver, void* handle, void* value) {
             ++current->writes; current->set(static_cast<Object*>(receiver), static_cast<Field*>(handle), value);
         };
-        api.type_get_name = [](const void* value) { ++current->names_allocated; return ::strdup(static_cast<const Type*>(value)->name.c_str()); };
+        api.type_get_name = [](const void* value) {
+            const auto& name = static_cast<const Type*>(value)->name;
+            auto copy = static_cast<char*>(std::malloc(name.size() + 1));
+            if (copy) {
+                std::memcpy(copy, name.c_str(), name.size() + 1);
+                ++current->names_allocated;
+            }
+            return copy;
+        };
         api.type_get_type = [](const void* value) { return static_cast<const Type*>(value)->kind; };
         api.type_is_byref = [](const void* value) { return static_cast<const Type*>(value)->byref; };
         api.type_get_object = [](const void* value) -> void* {

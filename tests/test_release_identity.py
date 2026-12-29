@@ -20,7 +20,7 @@ class ReleaseIdentityTests(unittest.TestCase):
                 "scope.list": "com.example.host", "java_init.list": "com.example.tools.ModuleEntry"}
             with zipfile.ZipFile(io.BytesIO(), "w") as apk:
                 for name, text in contents.items():
-                    (meta / name).write_text(text)
+                    (meta / name).write_bytes(text.encode())
                     apk.writestr("META-INF/xposed/" + name, text)
                 apk.writestr("META-INF/version-control-info.textproto", f'  revision: "{revision}"\n')
                 apk.writestr("assets/module-build.json", json.dumps(

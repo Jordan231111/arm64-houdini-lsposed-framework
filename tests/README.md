@@ -18,7 +18,7 @@ verbatim for portable sanitizer checks. Other checks exercise public configure/E
 commands, preset values, settings contention, mixed engine evidence, deferred cleanup, documentation examples and links.
 Verify device compatibility separately on Android.
 
-The following commands build both native ABIs, run lint and verify both APKs.
+The following commands build the default ARM64 guest variant, run lint and verify both APKs.
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
@@ -26,6 +26,25 @@ python3 tests/device/check_module_apks.py --java-only false
 ```
 
 Builds use the shared identity in [SIGNING.md](../SIGNING.md).
+
+## ARM64 guest
+
+With the SDK, NDK, JDK and [signing profile](../SIGNING.md) configured, select the device explicitly.
+The test builds a renamed module in a temporary directory, assembles a disposable host with the
+actual DEX and native payload, verifies signing, then installs and removes only its own host.
+
+```sh
+python3 tests/device/check_guest.py --device DEVICE_SERIAL --runs 5 --output artifacts/guest.json
+```
+
+It checks debug and minified release, Java-only builds, a missing library, a library loaded
+after startup, a direct-only observer request, concurrent startup and an offline debug symbol match. Results include
+per-process installation time, Android launch time and proportional set size. For API 102 loader
+coverage use the [embedded test](#embedded-apk-integration).
+
+On Windows run with UTF-8 enabled (`$env:PYTHONUTF8 = "1"`). Add the matching Clang ASan runtime
+DLL directory to PATH for host tests. Put Git Bash on PATH for embedded builds. Quote dotted
+Gradle properties when using PowerShell. Use the SDK platform-tools directory first for ADB.
 
 ## Isolated menu input
 
@@ -38,6 +57,9 @@ python3 tests/device/check_overlay_input.py --device DEVICE_SERIAL
 The host counts touch events before child dispatch. Menu interactions must leave that count at zero, and an outside tap must raise it to one. Checks include numeric presets, drag, hide and reopen, Activity replacement and window cleanup. The test uses the platform window inspector. The module itself still targets Android 9 and later.
 
 ## Owned native fixtures
+
+These probes exercise the upstream direct ARM backend. Build with `-Ptemplate.houdini=false`
+and pass `--direct-arm` to the native APK verifier.
 
 With an explicitly selected device and the repository's NDK/ShadowHook dependencies installed:
 
@@ -83,12 +105,14 @@ python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
 ```
 
 The builder creates a random package identity, an owned ARM64 native/Java host plus a configuration
-split, and an isolated configured module copy. Its native adapter hooks the host's exported test
-function through the normal feature runtime. Add `--java-only` to build a Java-only host and module.
-Run the same checker on either fixture.
+split, and an isolated configured module copy. By default, the guest adapter reports each
+settings change and the host computation stays unchanged. Add `--java-only` for Java or
+`--direct-arm` for the original direct ARM fixture. Run the same checker on any fixture.
+On MuMu 15 pass `--ui32` to the checker if the system UI Automator process crashes at shutdown.
+This changes the UI test client only. The guest app remains ARM64.
 The fixture uses the delivery packager and checks its final embedded bytes. The UI checker reads
 the visible settings after a cold restart using ordinary ADB. It also verifies live native settings,
-dependency gating, original-function restoration, exact entry,
+dependency gating, the host computation, exact entry,
 late registration, host removal of the bubble, activity recreation, rotation and resume.
 
 The native feature suite covers failed installation/removal, dependency resource retention,

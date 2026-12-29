@@ -79,6 +79,11 @@ jobs:
       - name: Build and lint Java-only and native APKs
         if: github.event_name == 'push'
         run: |
+          ./gradlew -Ptemplate.houdini=false \
+            :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
+            --stacktrace --warning-mode all
+          python3 tests/device/check_module_apks.py --java-only false --direct-arm
+          # Keep the published guest release last. All modes use the same output names.
           for java_only in true false; do
             ./gradlew "-Ptemplate.javaOnly=$java_only" \
               :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \

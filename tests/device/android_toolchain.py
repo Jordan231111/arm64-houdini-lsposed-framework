@@ -20,6 +20,12 @@ def sdk_root(project):
     return Path.home() / ("Library/Android/sdk" if platform.system() == "Darwin" else "Android/Sdk")
 
 
+def sdk_tool(directory, name):
+    if platform.system() == "Windows":
+        name += ".bat" if name in {"apksigner", "d8"} else ".exe"
+    return directory / name
+
+
 class Toolchain:
     def __init__(self, project):
         self.project = project
@@ -67,7 +73,7 @@ class Toolchain:
         catalog = tomllib.loads((self.project / "gradle/libs.versions.toml").read_text())
         library = catalog["libraries"]["shadowhook"]
         version = catalog["versions"][library["version"]["ref"]]
-        home = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+        home = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")
         folder = home / "caches/modules-2/files-2.1" / library["group"] / library["name"] / version
         for path in sorted(folder.glob(f"*/{library['name']}-{version}.aar")):
             if path.is_file():

@@ -172,13 +172,39 @@ int main(int argc, char** argv) {
         const auto gate = runtime.gate("item");
         for (int i = 2; i <= 100; ++i) runtime.update({true, {{"value", i}}});
         check(!gate.active(), "An obsolete settings batch was active");
+        check(runtime.status().find("settings pending") != std::string::npos, "Incomplete batch reported current");
         { std::lock_guard lock(mutex); release = true; }
         changed.notify_one();
         wait([&] { return gate.active(); });
         check(value == 100 && calls == 2, "Updates were lost or each intermediate value was replayed");
+        wait([&] { return runtime.status().find("settings pending") == std::string::npos; });
+        check(runtime.status().find("item: active") != std::string::npos, "Status did not catch up");
         runtime.update({false, {}});
         check(!gate.active(), "Disable left the previous generation active");
         wait([&] { return runtime.status().find("disabled") != std::string::npos; });
+    } else if (name == "startup") {
+        Runtime empty({});
+        empty.start();
+        empty.start();
+        check(empty.status().find("no target adapters") != std::string::npos, "Missing empty plan status");
+        std::atomic<int> calls{};
+        auto item = feature("item");
+        item.apply = [&](const Settings&) { ++calls; return Result::ready(); };
+        for (int round = 1; round <= 10; ++round) {
+            Runtime runtime({item});
+            runtime.update({true, {}});
+            std::vector<std::thread> contenders;
+            for (int i = 0; i < 8; ++i) contenders.emplace_back([&] { runtime.start(); });
+            for (auto& thread : contenders) thread.join();
+            const auto gate = runtime.gate("item");
+            wait([&] { return gate.active(); });
+            check(calls == round, "Repeated start scheduled multiple updates");
+            runtime.retire();
+            check(!gate.active(), "Retired gate is still active");
+            bool rejected = false;
+            try { runtime.start(); } catch (const std::logic_error&) { rejected = true; }
+            check(rejected, "Retired runtime accepted a restart");
+        }
     } else if (name == "late_readiness") {
         std::atomic<bool> ready{false};
         std::atomic<int> calls{0};

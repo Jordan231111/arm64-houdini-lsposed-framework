@@ -24,14 +24,15 @@ class Segment:
     filesz: int
     memsz: int
     flags: int
+    alignment: int
 
     def contains(self, va: int, size: int = 1) -> bool:
         return size >= 0 and self.va <= va and va + size <= self.va + self.filesz
 
 
 class ElfImage:
-    def __init__(self, path: str | Path):
-        self.data = Path(path).read_bytes()
+    def __init__(self, path: str | Path | bytes):
+        self.data = path if isinstance(path, bytes) else Path(path).read_bytes()
         if len(self.data) < 64 or self.data[:7] != b"\x7fELF\x02\x01\x01":
             raise ElfError("Expected a complete little-endian ELF64 header")
         header = self.unpack("<HHIQQQIHHHHHH", 16)
@@ -65,13 +66,13 @@ class ElfImage:
         self.check_span(phoff, phentsz * phnum)
         self.segments = []
         for i in range(phnum):
-            ptype, flags, off, va, _, filesz, memsz, _ = self.unpack("<IIQQQQQQ", phoff + i * phentsz)
+            ptype, flags, off, va, _, filesz, memsz, alignment = self.unpack("<IIQQQQQQ", phoff + i * phentsz)
             if ptype != 1:
                 continue
             if filesz > memsz:
                 raise ElfError("ELF LOAD filesz exceeds memsz")
             self.check_span(off, filesz)
-            self.segments.append(Segment(va, off, filesz, memsz, flags))
+            self.segments.append(Segment(va, off, filesz, memsz, flags, alignment))
         if not self.segments:
             raise ElfError("ELF contains no LOAD segments")
         self.segments.sort(key=lambda segment: segment.va)

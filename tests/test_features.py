@@ -26,5 +26,5 @@ class FeatureRuntimeTests(unittest.TestCase):
 
 
 for case in ("graph", "many_groups", "dependencies", "partial_failure", "cleanup_retry", "retain_prerequisite", "shared_prerequisite", "retirement",
-             "exceptions", "coalescing", "late_readiness"):
+             "exceptions", "coalescing", "startup", "late_readiness"):
     setattr(FeatureRuntimeTests, "test_" + case, lambda self, case=case: self.run_case(case))

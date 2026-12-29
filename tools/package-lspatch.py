@@ -27,6 +27,8 @@ def digest(path):
 
 
 def run(*arguments, env=None):
+    if os.name == "nt" and arguments[0] == "apksigner":
+        arguments = ("apksigner.bat", *arguments[1:])
     result = subprocess.run([str(arg) for arg in arguments], env=env, capture_output=True, text=True)
     if result.returncode:
         message = (result.stderr or result.stdout)[-2000:]
@@ -232,7 +234,8 @@ def main():
     if not found:
         raise ValueError("Missing required host library " + library)
     module_hash, original_hash = digest(module), digest(originals[""])
-    jar = Path(run(ROOT / "tools/download-lspatch.sh").strip())
+    downloader = ROOT / "tools/download-lspatch.sh"
+    jar = Path(run("bash", downloader.as_posix()).strip()) if os.name == "nt" else Path(run(downloader).strip())
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lspatch-", dir=output.parent) as folder:
         stage = Path(folder)

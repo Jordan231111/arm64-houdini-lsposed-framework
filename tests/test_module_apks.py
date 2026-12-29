@@ -15,6 +15,13 @@ class ModuleApkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_payload(["lib/arm64-v8a/libsample.so"], set(), "sample")
 
+    def test_guest_is_self_contained(self):
+        module = "lib/arm64-v8a/libsample.so"
+        check_payload([module], {"arm64-v8a"}, "sample")
+        for other in ["lib/arm64-v8a/libshadowhook.so", "lib/armeabi-v7a/libsample.so"]:
+            with self.assertRaises(ValueError):
+                check_payload([module, other], {"arm64-v8a"}, "sample")
+
     def test_both_abi_and_module_are_required(self):
         abis = {"arm64-v8a", "armeabi-v7a"}
         libs = [f"lib/{abi}/libsample.so" for abi in abis]

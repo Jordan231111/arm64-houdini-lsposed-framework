@@ -5,6 +5,12 @@ Device fixtures and the read-only Frida agent stay separate from release source 
 
 [Documentation map](../docs/README.md) · [Build verification](../docs/VALIDATION.md)
 
+## ARM64 debug locations
+
+[Guest PC diagnostics](../docs/ARM64_HOUDINI_FRAMEWORK.md#debug-a-startup-location) explains
+how to use [guest_pc.py](guest_pc.py) with a built module and its matching symbols.
+The tool runs offline and requires explicit evidence for host PCs.
+
 ## Start with the app APK
 
 `python3 tools/app-record.py --apk artifacts/input/app.apk` prints a JSON record with SHA-256 hashes.

@@ -16,12 +16,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fixture", required=True, type=Path)
     p.add_argument("--device", required=True)
+    p.add_argument("--ui32", action="store_true", help="Use the 32-bit UI Automator process on MuMu")
     args = p.parse_args()
     fixture = json.loads(args.fixture.read_text())
     host, module = fixture["host_package"], fixture["module_package"]
+    guest = fixture.get("guest", False)
     java_only = fixture.get("java_only", False)
     if (not re.fullmatch(r"org\.template\.audit\.run[0-9a-f]{12}\.host", host)
-            or module != host.removesuffix(".host") + ".module"):
+            or module != host.removesuffix(".host") + ".module"
+            or fixture.get("activity") != "org.template.audit.host.MainActivity"):
         p.error("Expected the matching host and module of an owned generated fixture")
     remote = "/data/local/tmp/template-ui-" + uuid.uuid4().hex + ".xml"
     checks = []
@@ -31,14 +34,24 @@ def main():
                                 capture_output=True, text=True, timeout=30)
         return result.stdout
 
+    # MuMu 15's 64-bit UI Automator crashed in its shutdown thread. Run the same
+    # system JAR on the 32-bit VM and still require successful, fresh snapshots.
+    tool = ("uiautomator",)
+    if args.ui32:
+        tool = ("CLASSPATH=/system/framework/android.test.runner.jar:/system/framework/uiautomator.jar",
+                "app_process32", "/system/bin", "com.android.commands.uiautomator.Launcher")
+
     def tree():
-        status = adb("shell", "uiautomator", "dump", remote)
+        status = adb("shell", *tool, "dump", remote)
         if "dumped to" not in status.lower():
             raise RuntimeError("No fresh accessibility snapshot: " + status.strip())
         return ET.fromstring(adb("shell", "cat", remote))
 
+    def host_nodes(root):
+        return [n for n in root.iter("node") if n.get("package") == host]
+
     def find(root, text, *, optional=False):
-        nodes = [n for n in root.iter("node") if n.get("package") == host]
+        nodes = host_nodes(root)
         matches = [n for n in nodes if n.get("text") == text]
         if not matches:
             matches = [n for n in nodes if n.get("content-desc") == text]
@@ -47,10 +60,12 @@ def main():
                        and n.get("text", "").casefold() == text.casefold()]
         if optional and not matches:
             return None
-        assert len(matches) == 1, (text, [n.get("text") for n in root.iter("node") if n.get("text")])
+        assert len(matches) == 1, (text, [n.get("text") for n in nodes if n.get("text")])
         return matches[0]
 
     def tap(node):
+        if node.get("package") != host:
+            raise AssertionError("Unexpected window during fixture interaction")
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
         adb("shell", "input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
 
@@ -84,7 +99,7 @@ def main():
 
     def open_panel():
         root = tree()
-        if not any(n.get("text") == "Template QA" for n in root.iter("node")):
+        if not any(n.get("text") == "Template QA" for n in host_nodes(root)):
             tap(find(root, "Toggle feature menu"))
 
     def switch(label):
@@ -93,8 +108,11 @@ def main():
         return next(n for n in parent if n.get("class") == "android.widget.Button")
 
     def enter(value):
-        edit = next(n for n in tree().iter("node") if n.get("class") == "android.widget.EditText")
+        edit, = (n for n in host_nodes(tree()) if n.get("class") == "android.widget.EditText")
         tap(edit)
+        if not any(n.get("class") == "android.widget.EditText" and n.get("focused") == "true"
+                   for n in host_nodes(tree())):
+            raise AssertionError("The owned fixture editor did not receive focus")
         adb("shell", "input", "keyevent", "123")
         adb("shell", "input", "keyevent", *(["67"] * 24))
         adb("shell", "input", "text", value)
@@ -105,6 +123,21 @@ def main():
         adb("shell", "am", "start", "-W", "-n", host + "/" + fixture["activity"])
 
     def native_value(expected):
+        if guest:
+            click("Check native feature")
+            find(tree(), "Native fixture value 20")
+            open_panel()
+            expected_state = ("guest_check: disabled (requested=false)" if expected == 20 else
+                              f"guest_check: active (requested=true) scaled={expected}")
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                click("Status")
+                statuses = [n.get("text", "") for n in host_nodes(tree())]
+                if any(expected_state in text.splitlines() and "settings pending" not in text
+                       for text in statuses):
+                    click("X")
+                    return
+            raise AssertionError("Guest worker failed to publish " + expected_state)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             click("Check native feature")
@@ -139,13 +172,13 @@ def main():
         click("hide")
         hidden = tree()
         assert find(hidden, "Show menu").get("bounds") == bubble.get("bounds")
-        assert not any(n.get("text") == "Template QA" for n in hidden.iter("node"))
+        assert not any(n.get("text") == "Template QA" for n in host_nodes(hidden))
         tap(bubble)
         find(tree(), "Template QA")
         checks.append("hide and reopen at the last bubble position")
         click("Reset"); click("Status")
         expected_status = "Java-only module" if java_only else "Native helpers: available"
-        assert any(expected_status in n.get("text", "") for n in tree().iter("node"))
+        assert any(expected_status in n.get("text", "") for n in host_nodes(tree()))
         checks.append("API102 embedded bootstrap and " + expected_status)
         click("Example multiplier: 1.0")
         enter("5.4")
@@ -165,7 +198,8 @@ def main():
         click("X"); native_value(enabled_value); open_panel()
         tap(switch("QA prerequisite")); click("X"); native_value(20); open_panel()
         tap(switch("QA prerequisite")); click("X"); native_value(enabled_value); open_panel()
-        checks.append("Java-only host function works throughout settings changes" if java_only else
+        checks.append("Guest JNI settings and prerequisite gating leave the host unchanged" if guest else
+                      "Java-only host function works throughout settings changes" if java_only else
                       "live JNI settings drive an owned native hook and prerequisite removal restores its original")
         tap(switch("Module enabled"))
         assert switch("Module enabled").get("text") == "OFF"

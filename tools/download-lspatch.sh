@@ -31,7 +31,11 @@ asset="lspatch-$release-$build-$variant.jar"
 destination="$output_dir/$asset"
 
 verify() {
-    actual=$(shasum -a 256 "$1")
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$1")
+    else
+        actual=$(shasum -a 256 "$1")
+    fi
     actual=${actual%% *}
     if [ "$actual" != "$sha256" ]; then
         printf 'SHA-256 mismatch for %s\nExpected: %s\nActual:   %s\n' "$1" "$sha256" "$actual" >&2
@@ -56,4 +60,8 @@ else
 fi
 
 # Keep stdout to one absolute path, so callers can use LSPATCH_JAR="$(./tools/download-lspatch.sh)".
-printf '%s\n' "$destination"
+if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$destination"
+else
+    printf '%s\n' "$destination"
+fi

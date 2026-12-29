@@ -9,7 +9,7 @@ import tempfile
 import uuid
 import zipfile
 
-from android_toolchain import Toolchain
+from android_toolchain import Toolchain, sdk_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -59,16 +59,16 @@ def build(work, package):
     run("javac", "--release", "17", "-classpath", jar, "-sourcepath", work, "-d", classes,
         *(src / (name + ".java") for name in files), *work.glob("*.java"))
     run("jar", "cf", work / "fixture.jar", "-C", classes, ".")
-    run(tools / "d8", "--min-api", "29", "--lib", jar, "--output", work, work / "fixture.jar")
+    run(sdk_tool(tools, "d8"), "--min-api", "29", "--lib", jar, "--output", work, work / "fixture.jar")
     apk = work / "test.apk"
-    run(tools / "aapt2", "link", "-I", jar, "--manifest", work / "AndroidManifest.xml", "-o", apk)
+    run(sdk_tool(tools, "aapt2"), "link", "-I", jar, "--manifest", work / "AndroidManifest.xml", "-o", apk)
     with zipfile.ZipFile(apk, "a") as z:
         z.write(work / "classes.dex", "classes.dex")
     identity = signing_environment()
-    run(tools / "apksigner", "sign", "--ks", identity["TEMPLATE_KS_PATH"],
+    run(sdk_tool(tools, "apksigner"), "sign", "--ks", identity["TEMPLATE_KS_PATH"],
         "--ks-key-alias", identity["TEMPLATE_KEY_ALIAS"], "--ks-pass", "env:TEMPLATE_KS_PASS",
         "--key-pass", "env:TEMPLATE_KEY_PASS", apk, env=identity)
-    verified = run(tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
+    verified = run(sdk_tool(tools, "apksigner"), "verify", "--verbose", "--print-certs", apk)
     if signer_digest(verified, apk) != identity["TEMPLATE_CERT_SHA256"]:
         raise ValueError("Unexpected test app signer")
     return apk
@@ -79,8 +79,10 @@ def main():
     parser.add_argument("--device", required=True)
     args = parser.parse_args()
 
+    executable = sdk_tool(Toolchain(ROOT).sdk / "platform-tools", "adb")
+
     def adb(*parts):
-        return run("adb", "-s", args.device, *parts)
+        return run(executable, "-s", args.device, *parts)
 
     if int(adb("shell", "getprop", "ro.build.version.sdk")) < 29:
         parser.error("Window inspection requires API 29 or later")

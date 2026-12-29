@@ -9,7 +9,7 @@ import subprocess
 import sys
 import uuid
 import zipfile
-from android_toolchain import Toolchain
+from android_toolchain import Toolchain, sdk_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -19,14 +19,16 @@ from shared_signing import signing_environment
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
-    parser.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--direct-arm", action="store_true", help="Exercise the upstream direct ARM adapter")
+    mode.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
     parser.add_argument("--google-companion", type=Path, help="Exercise MicroG preparation on the owned host")
     parser.add_argument("--profile", default="microg-sign-in-v1")
     args = parser.parse_args()
-    build(args.output.resolve(), signing_environment(), args.java_only, args.google_companion, args.profile)
+    build(args.output.resolve(), signing_environment(), args.java_only, args.google_companion, args.profile, args.direct_arm)
 
 
-def build(work, signing, java_only=False, companion=None, profile="microg-sign-in-v1"):
+def build(work, signing, java_only=False, companion=None, profile="microg-sign-in-v1", direct_arm=False):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
@@ -37,7 +39,7 @@ def build(work, signing, java_only=False, companion=None, profile="microg-sign-i
     minimum = str(toolchain.sdk_level("minSdk"))
     target = toolchain.sdk_level("targetSdk")
     signing = {**signing, "PATH": str(tools) + os.pathsep + signing["PATH"],
-               "LSPATCH_CACHE_DIR": signing.get("LSPATCH_CACHE_DIR") or str(ROOT / "artifacts/lspatch")}
+               "LSPATCH_CACHE_DIR": Path(signing.get("LSPATCH_CACHE_DIR") or ROOT / "artifacts/lspatch").as_posix()}
     log = work / "build.log"
 
     def run(*parts, cwd=None):
@@ -93,8 +95,8 @@ public final class MainActivity extends Activity {
 ''')
     classes, dex = fixture / "classes", fixture / "dex"
     classes.mkdir(); dex.mkdir()
-    run("javac", "-source", "17", "-target", "17", "-classpath", android_jar, "-d", classes, source)
-    run(tools / "d8", "--min-api", minimum, "--lib", android_jar, "--output", dex, *classes.rglob("*.class"))
+    run("javac", "--release", "17", "-classpath", android_jar, "-d", classes, source)
+    run(sdk_tool(tools, "d8"), "--min-api", minimum, "--lib", android_jar, "--output", dex, *classes.rglob("*.class"))
     native_host = fixture / "libfixture_host.so"
     if not java_only:
         run(toolchain.compiler("arm64-v8a"), "-shared", "-fPIC", "-static-libstdc++", "-O0",
@@ -116,14 +118,14 @@ public final class MainActivity extends Activity {
  {'' if split else '<activity android:name="org.template.audit.host.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'}
  </application></manifest>''')
         unsigned, aligned, signed = [fixture / (name + suffix) for suffix in (".unsigned.apk", ".aligned.apk", ".apk")]
-        run(tools / "aapt2", "link", "--manifest", manifest, "-I", android_jar, "-o", unsigned)
+        run(sdk_tool(tools, "aapt2"), "link", "--manifest", manifest, "-I", android_jar, "-o", unsigned)
         if not split:
             with zipfile.ZipFile(unsigned, "a") as archive:
                 archive.write(dex / "classes.dex", "classes.dex")
                 if not java_only:
                     archive.write(native_host, "lib/arm64-v8a/libfixture_host.so")
-        run(tools / "zipalign", "-P", "16", "4", unsigned, aligned)
-        run(tools / "apksigner", "sign", "--ks", signing["TEMPLATE_KS_PATH"], "--ks-pass", "env:TEMPLATE_KS_PASS",
+        run(sdk_tool(tools, "zipalign"), "-P", "16", "4", unsigned, aligned)
+        run(sdk_tool(tools, "apksigner"), "sign", "--ks", signing["TEMPLATE_KS_PATH"], "--ks-pass", "env:TEMPLATE_KS_PASS",
             "--ks-key-alias", signing["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS", "--out", signed, aligned)
         apks.append(signed)
     copy = work / "module"
@@ -148,8 +150,11 @@ public final class MainActivity extends Activity {
                 FeatureRegistry.register(FeatureRegistry.Feature.bool("qa_late", "Late QA toggle", true));
         });'''))
     if not java_only:
-        shutil.copyfile(ROOT / "tests/device/feature_adapter.cpp", copy / "app/src/main/cpp/module_features.cpp")
-    run(copy / "gradlew", f"-Ptemplate.javaOnly={str(java_only).lower()}", ":app:assembleRelease", cwd=copy)
+        adapter = "feature_adapter.cpp" if direct_arm else "guest_adapter.cpp"
+        shutil.copyfile(ROOT / "tests/device" / adapter, copy / "app/src/main/cpp/module_features.cpp")
+    wrapper = "gradlew.bat" if os.name == "nt" else "gradlew"
+    run(copy / wrapper, f"-Ptemplate.javaOnly={str(java_only).lower()}", f"-Ptemplate.houdini={str(not direct_arm).lower()}",
+        ":app:assembleRelease", cwd=copy)
     release = copy / "app/build/outputs/apk/release/app-release.apk"
     run(sys.executable, copy / "tools/package-lspatch.py", "--module", release,
         "--output", work / "fixture.apks", "--receipt", work / "bundle.json",
@@ -163,7 +168,7 @@ public final class MainActivity extends Activity {
     if verified["signature_level"] != expected_level:
         raise ValueError("Fixture signature mode differs")
     receipt = {"host_package": host, "module_package": module, "activity": "org.template.audit.host.MainActivity",
-               "java_only": java_only, "bundle": str(work / "fixture.apks"), "module": str(release),
+               "java_only": java_only, "guest": not java_only and not direct_arm, "bundle": str(work / "fixture.apks"), "module": str(release),
                "originals": list(map(str, apks))}
     (work / "fixture.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

@@ -45,6 +45,8 @@ def verify_metadata(archive, metadata, identity, commit):
 
 def verify(apk, metadata, sdk, commit, pin):
     def command(tool, *args):
+        if os.name == "nt":
+            tool += ".bat" if tool == "apksigner" else ".exe"
         return subprocess.check_output([sdk / tool, *args, apk], text=True, errors="replace")
 
     cert = pin.strip().replace(":", "").lower()

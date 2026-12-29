@@ -38,8 +38,8 @@ class SigningCacheTests(unittest.TestCase):
                 "passwordFile": str(password), "alias": "fixture", "certificateSha256": pin}))
             env = {name: value for name, value in os.environ.items() if not name.startswith("TEMPLATE_")}
             env["ANDROID_SIGNING_PROFILE"] = str(profile)
-            command = ["bash", str(ROOT / "gradlew"), "--configuration-cache", "--console=plain",
-                       "verifySharedAndroidSigning"]
+            wrapper = [str(ROOT / "gradlew.bat")] if os.name == "nt" else ["bash", str(ROOT / "gradlew")]
+            command = [*wrapper, "--configuration-cache", "--console=plain", "verifySharedAndroidSigning"]
             first = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=180)
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             replacement = replace_key("Replacement fixture")

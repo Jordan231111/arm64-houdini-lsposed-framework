@@ -2,6 +2,8 @@
 
 [Documentation map](README.md) · [Verification](VALIDATION.md)
 
+This guide describes the direct ARM build (`-Ptemplate.houdini=false`). See the [guest runtime](ARM64_HOUDINI_FRAMEWORK.md) for ARM64 bridge support.
+
 The optional IL2CPP runtime lives in `app/src/main/cpp/il2cpp_runtime.{h,cpp}`. Enable it for a host that supplies the required public runtime exports.
 
 Optional `start_observer` ready/retirement callbacks connect an adapter to the engine lifetime.

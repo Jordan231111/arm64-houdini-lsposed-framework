@@ -21,7 +21,9 @@ for java_only in true false; do
 done
 ```
 
-The [APK verifier](../tests/device/check_module_apks.py) checks both signers against the repository pin and compares packaged metadata with the source. Java-only APKs should contain no native libraries. Both ARM variants of the configured module library must be present in a native APK.
+The [APK verifier](../tests/device/check_module_apks.py) checks both signers against the repository pin and compares packaged metadata with the source. Java-only APKs must contain no native libraries. The default guest APK carries one ARM64 library. For the direct ARM variant add `-Ptemplate.houdini=false` to the native build and `--direct-arm` to its check. That variant carries both ARM ABIs.
+
+For native bridge checks, run the [owned guest tests](../tests/README.md#arm64-guest). See the [compatibility matrix](COMPATIBILITY.md) for scope and untested environments.
 
 ## Test a feature
 

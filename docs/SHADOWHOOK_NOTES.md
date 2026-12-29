@@ -2,6 +2,8 @@
 
 [Documentation map](README.md) · [Verification](VALIDATION.md)
 
+This guide describes the direct ARM build (`-Ptemplate.houdini=false`). See the [guest runtime](ARM64_HOUDINI_FRAMEWORK.md) for ARM64 bridge support.
+
 The template pins ShadowHook 2.0.1 through Maven Prefab and links `shadowhook::shadowhook`.
 The supported native process ABIs are ARM32 and ARM64. API 102/Vector/LSPatch versions are separate
 from the module's ShadowHook version. No demonstration hooks or byte patches are installed.

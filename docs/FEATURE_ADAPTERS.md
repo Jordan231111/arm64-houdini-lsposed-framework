@@ -2,6 +2,8 @@
 
 [Documentation map](README.md) · [Verification](VALIDATION.md)
 
+The settings, lifecycle and feature groups apply to both native builds. ShadowHook, LibraryObserver, NativeUtils and the IL2CPP observer require the direct ARM build (`-Ptemplate.houdini=false`). See the [guest runtime](ARM64_HOUDINI_FRAMEWORK.md) for ARM64 bridge support.
+
 The template supplies process scope, early Java integration, settings, library observation,
 IL2CPP metadata, feature dependencies and installation lifecycle. Target adapters supply the
 verified semantics, calling convention, readiness evidence and ownership rules for their host.
@@ -74,7 +76,11 @@ and joins its worker. An adapter blocked indefinitely inside an engine call stil
 
 ## Executable example
 
-The [owned native fixture](../tests/device/feature_adapter.cpp) observes a host library, resolves
+The default [guest fixture](../tests/device/guest_adapter.cpp) publishes a scaled value in
+its worker status while the host calculation stays unchanged. The [late-load fixture](../tests/device/guest_late.cpp)
+demonstrates an explicit readiness event and exact guest library names.
+
+In direct ARM mode the [owned native fixture](../tests/device/feature_adapter.cpp) observes a host library, resolves
 its exported C function, installs a ShadowHook shared proxy, consumes the multiplier setting and
 uses a dependency gate. Disabling the prerequisite restores the original function. The builder
 inserts this adapter into a freshly configured module and tests release JNI and embedded LSPatch.

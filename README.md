@@ -1,6 +1,8 @@
-# LSPosed Universal Template
+# ARM64 Houdini LSPosed Framework
 
-Build an Android module with a floating settings menu for an app you own or have permission to mod. The template handles package scope, saved preferences, Activity changes and optional native startup. Your module supplies the behavior behind each control.
+Build an API 102 Android module with a floating settings menu for an app you own or have permission to test. The default build runs ARM64 JNI through Android’s native loader. This lets a guest start on a compatible x86_64 emulator even when the template’s direct ARM backend cannot initialize.
+
+[Native bridge design](docs/ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility and limits](docs/COMPATIBILITY.md) · [Guest PC diagnostics](docs/ARM64_HOUDINI_FRAMEWORK.md#debug-a-startup-location)
 
 [First module](#build-your-first-module) · [Add a setting](#add-a-setting) · [Unreal Engine](docs/ENGINE_UNREAL.md) · [All guides](docs/README.md)
 
@@ -10,7 +12,7 @@ Build an Android module with a floating settings menu for an app you own or have
 - **Python 3.11+, JDK 21, Android SDK Platform 37 and Build Tools 37.0.0.** Set `ANDROID_HOME` or configure `sdk.dir` in `local.properties`. [Android SDK setup](https://developer.android.com/tools/sdkmanager)
 - **The shared signing profile** for `jordan-modules`. Debug and release APKs use the same certificate. [Signing setup](SIGNING.md)
 
-The module supports Android 9 (API 28) and later. For the menu and Java callbacks, start with the Java-only build. For C++, also install the NDK and CMake versions pinned in [app/build.gradle.kts](app/build.gradle.kts). The native build targets ARM64 and ARM32.
+The module supports Android 9 (API 28) and later. For the menu and Java callbacks, start with the Java-only build. For C++, also install the NDK and CMake versions pinned in [app/build.gradle.kts](app/build.gradle.kts). The default native build targets ARM64. The upstream direct ARM configuration also builds ARM32.
 
 ## Build your first module
 
@@ -32,9 +34,14 @@ The tool updates Java paths, Gradle, JNI names and module metadata together. Onl
 # Java only
 ./gradlew -Ptemplate.javaOnly=true :app:assembleDebug
 
-# Java and C++
+# ARM64 guest JNI and the shared C++ feature runtime
 ./gradlew :app:assembleDebug
+
+# Direct ARM template backend for compatible ARM devices
+./gradlew -Ptemplate.houdini=false :app:assembleDebug
 ```
+
+In Windows PowerShell use `.\gradlew.bat` and quote each property, for example `"-Ptemplate.javaOnly=true"`. The guest build needs no property. Check **Status** for the native ABI. A visible menu alone confirms Java startup.
 
 **3. Load it in the app.**
 
@@ -76,6 +83,6 @@ public static float textScale() {
 | Verify a build or try the optional sample app | [Validation](docs/VALIDATION.md) · [Test fixtures](tests/README.md) |
 | Prepare a change | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
 
-The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
+This is a local adaptation of Nyxane’s [universal template](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928). The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 [Host requirements and Workshop publication](docs/LSPATCH_NONROOT.md#declaring-what-the-host-needs)

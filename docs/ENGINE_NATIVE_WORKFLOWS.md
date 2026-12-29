@@ -2,6 +2,8 @@
 
 [Documentation map](README.md) · [Verification](VALIDATION.md)
 
+The settings, lifecycle and feature groups apply to both native builds. ShadowHook, LibraryObserver, NativeUtils and the IL2CPP observer require the direct ARM build (`-Ptemplate.houdini=false`). See the [guest runtime](ARM64_HOUDINI_FRAMEWORK.md) for ARM64 bridge support.
+
 The template provides scope/bootstrap, UI/settings, native library notifications, exported-symbol
 lookup and optional IL2CPP metadata helpers. Engine detection is descriptive evidence. It never
 selects a game hook, modifies a VM, or authorizes calling an API.

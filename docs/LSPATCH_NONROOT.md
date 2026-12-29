@@ -91,7 +91,7 @@ APK. A correctly signed module alone cannot establish that those settings reache
 The configure tool updates the module ID, ordered target scope and both
 [Java-only](../app/src/javaOnly/assets/packaging.json) and
 [native](../app/src/native/assets/packaging.json) descriptors. Gradle selects exactly one as
-`assets/packaging.json`. The ARM64 field describes the Workshop edition. Native modules may
+`assets/packaging.json`. The ARM64 field describes the Workshop edition. Only direct ARM builds
 additionally carry ARM32 libraries. A null library means that the corresponding library is optional.
 Use a single target string or an ordered list matching the scope file.
 

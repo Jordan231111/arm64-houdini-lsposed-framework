@@ -2,6 +2,8 @@
 
 [First module](../README.md#build-your-first-module) · [App inputs](APP_RECORD.md) · [Run checks](VALIDATION.md)
 
+[ARM64 guest runtime](ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility matrix](COMPATIBILITY.md)
+
 ## How the template works
 
 | Stage | Source | What happens |

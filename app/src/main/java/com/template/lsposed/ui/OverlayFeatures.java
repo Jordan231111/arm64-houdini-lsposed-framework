@@ -176,7 +176,7 @@ final class OverlayFeatures extends BaseAdapter {
             refresh();
         }
         @Override void refresh() {
-            boolean available = TemplateConfig.ENABLE_NATIVE_SHADOWHOOK
+            boolean available = TemplateConfig.ENABLE_NATIVE_RUNTIME
                     || !FeatureRegistry.KEY_NATIVE_HOOKS.equals(feature.key);
             if (toggle.isEnabled() != available) toggle.setEnabled(available);
             String text = !available ? "N/A" : FeatureRegistry.getBool(feature.key) ? "ON" : "OFF";

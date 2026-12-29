@@ -118,7 +118,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     Settings settings_;
-    std::uint64_t generation_{1};
+    std::uint64_t generation_{1}, status_generation_{};
     bool pending_{}, stopping_{}, started_{};
     std::thread worker_;
     std::string status_{"Native features: awaiting settings"};

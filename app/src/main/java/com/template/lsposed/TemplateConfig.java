@@ -41,7 +41,7 @@ public final class TemplateConfig {
     };
 
     public static final String MENU_BUBBLE_TEXT = "Nyx";
-    public static final String MENU_TITLE = "Universal Module";
+    public static final String MENU_TITLE = "ARM64 Houdini";
     public static final String MENU_SUBTITLE = "By YourName";
 
     /** Shows the floating button and movable rectangular menu inside the target Activity. */
@@ -50,8 +50,8 @@ public final class TemplateConfig {
     /** Use separate activity windows if the host also handles touches on the menu. */
     public static final boolean ISOLATE_OVERLAY_INPUT = false;
 
-    /** Loads app/src/main/cpp and initializes ByteDance ShadowHook. Requires arm/arm64 process. */
-    public static final boolean ENABLE_NATIVE_SHADOWHOOK = BuildConfig.HAS_NATIVE_RUNTIME;
+    /** Start the selected native runtime. Java-only packages never request a library. */
+    public static final boolean ENABLE_NATIVE_RUNTIME = BuildConfig.HAS_NATIVE_RUNTIME;
 
     /** Opt in for an IL2CPP target. No metadata APIs run until managed initialization is observed. */
     public static final boolean ENABLE_IL2CPP_RUNTIME = false;

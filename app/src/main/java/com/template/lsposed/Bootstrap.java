@@ -86,13 +86,23 @@ public final class Bootstrap {
     }
 
     private static synchronized void maybeStartNative(Context app) {
-        if (!TemplateConfig.ENABLE_NATIVE_SHADOWHOOK || nativeStarted) return;
+        if (!TemplateConfig.ENABLE_NATIVE_RUNTIME || nativeStarted) return;
         if (!FeatureRegistry.getBool(FeatureRegistry.KEY_NATIVE_HOOKS)) return;
-        nativeStarted = true;
-        Thread worker = new Thread(
-                () -> NativeBridge.installNativeHooks(app, app.getPackageName()),
-                TemplateConfig.WORKER_THREAD_NAME);
-        worker.setDaemon(true);
-        worker.start();
+        try {
+            Thread worker = new Thread(() -> {
+                try {
+                    NativeBridge.installNativeHooks(app, app.getPackageName());
+                } catch (Throwable failure) {
+                    FeatureState.setLastMessage("Native bootstrap failed");
+                    if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Native bootstrap failed", failure);
+                }
+            }, TemplateConfig.WORKER_THREAD_NAME);
+            worker.setDaemon(true);
+            worker.start();
+            nativeStarted = true;
+        } catch (RuntimeException | OutOfMemoryError failure) {
+            FeatureState.setLastMessage("Native worker unavailable");
+            if (TemplateConfig.VERBOSE_LOGS) Log.w(TemplateConfig.LOG_TAG, "Native worker failed", failure);
+        }
     }
 }

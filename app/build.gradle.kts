@@ -4,13 +4,19 @@ plugins {
 
 val javaOnly = providers.gradleProperty("template.javaOnly").map { it.toBooleanStrict() }.orElse(false).get()
 
+// A translated app can report aarch64 even when native linker instrumentation is unavailable.
+val houdini = !javaOnly && providers.gradleProperty("template.houdini")
+    .map { it.toBooleanStrict() }.orElse(true).get()
+
 android {
     namespace = "com.template.lsposed"
     compileSdk = 37
     ndkVersion = "30.0.16248370"
+    // The module is Java and JNI only. Avoid packaging Kotlin's runtime in an embedded APK.
+    enableKotlin = false
 
     // Each build carries exactly one descriptor, including Java-only builds.
-    sourceSets.getByName("main").assets.srcDir(if (javaOnly) "src/javaOnly/assets" else "src/native/assets")
+    sourceSets.getByName("main").assets.directories += if (javaOnly) "src/javaOnly/assets" else "src/native/assets"
 
     defaultConfig {
         applicationId = "com.template.lsposed"
@@ -21,11 +27,14 @@ android {
         versionName = "0.2.0"
 
         buildConfigField("boolean", "HAS_NATIVE_RUNTIME", (!javaOnly).toString())
+        buildConfigField("boolean", "HOUDINI", houdini.toString())
         if (!javaOnly) {
-            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            ndk {
+                abiFilters += if (houdini) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a")
+            }
             externalNativeBuild {
                 cmake {
-                    arguments += "-DANDROID_STL=c++_static"
+                    arguments += listOf("-DANDROID_STL=c++_static", "-DTEMPLATE_HOUDINI=$houdini")
                     cppFlags += listOf("-std=c++20", "-fno-rtti", "-fexceptions", "-fvisibility=hidden")
                 }
             }
@@ -64,12 +73,14 @@ android {
     }
 
     buildFeatures {
-        prefab = !javaOnly
+        prefab = !javaOnly && !houdini
         buildConfig = true
     }
 
     lint {
-        if (!javaOnly) disable += "ChromeOsAbiSupport"
+        // Lint also inspects the ARM filter in Java-only builds. The APK check enforces
+        // the selected payload, including the complete absence of native code in that mode.
+        disable += "ChromeOsAbiSupport"
     }
 
     packaging {
@@ -87,5 +98,5 @@ dependencies {
     // Vector 2.2 and LSPatch 1.2 provide libxposed API 102 at runtime. Keep the API out of the APK.
     compileOnly(libs.libxposed.api)
     compileOnly(libs.androidx.annotation)
-    if (javaOnly) compileOnly(libs.shadowhook) else implementation(libs.shadowhook)
+    if (javaOnly || houdini) compileOnly(libs.shadowhook) else implementation(libs.shadowhook)
 }

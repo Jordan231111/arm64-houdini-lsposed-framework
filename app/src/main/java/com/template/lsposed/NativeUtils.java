@@ -1,6 +1,7 @@
 package com.template.lsposed;
 
 /**
+ * Direct ARM builds only. Guest and Java-only builds return the documented fallbacks.
  * Java-side facade for the native helper toolkit implemented in {@code native_utils.cpp}.
  *
  * <p>Java/JNI lookup failures return method-specific fallbacks (0, null, false, or empty arrays).
@@ -17,7 +18,7 @@ public final class NativeUtils {
      * The span may contain unmapped gaps; patternScan checks readable mappings individually.
      */
     public static long[] findModule(String libraryName) {
-        if (!NativeBridge.loadTemplateNative()) return new long[]{0L, 0L};
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return new long[]{0L, 0L};
         try {
             long[] out = nativeFindModule(libraryName == null ? "" : libraryName);
             return out != null ? out : new long[]{0L, 0L};
@@ -32,7 +33,7 @@ public final class NativeUtils {
      */
     public static long patternScan(long base, long size, String pattern) {
         if (base == 0 || size <= 0 || pattern == null || pattern.isEmpty()) return 0L;
-        if (!NativeBridge.loadTemplateNative()) return 0L;
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return 0L;
         try {
             return nativePatternScan(base, size, pattern);
         } catch (Throwable t) {
@@ -43,7 +44,7 @@ public final class NativeUtils {
     /** Queries the loaded image's dynamic exports through ShadowHook, without loading an ELF. */
     public static long resolveSymbol(String libraryName, String symbolName) {
         if (libraryName == null || symbolName == null || libraryName.isEmpty() || symbolName.isEmpty()) return 0L;
-        if (!NativeBridge.loadTemplateNative()) return 0L;
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return 0L;
         try {
             return nativeResolveSymbol(libraryName, symbolName);
         } catch (Throwable t) {
@@ -57,7 +58,7 @@ public final class NativeUtils {
      */
     public static byte[] readMemory(long address, int length) {
         if (address == 0 || length <= 0 || length > (8 * 1024 * 1024)) return null;
-        if (!NativeBridge.loadTemplateNative()) return null;
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return null;
         try {
             return nativeReadMemory(address, length);
         } catch (Throwable t) {
@@ -76,7 +77,7 @@ public final class NativeUtils {
         if (address == 0 || data == null || data.length == 0 || data.length > (8 * 1024 * 1024)) {
             return false;
         }
-        if (!NativeBridge.loadTemplateNative()) return false;
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return false;
         try {
             return nativeWriteMemory(address, data);
         } catch (Throwable t) {
@@ -90,7 +91,7 @@ public final class NativeUtils {
      */
     public static long[] findStringXRefs(String libraryName, long stringAddress, int maxResults) {
         if (libraryName == null || libraryName.isEmpty() || stringAddress <= 0) return new long[0];
-        if (!NativeBridge.loadTemplateNative()) return new long[0];
+        if (BuildConfig.HOUDINI || !NativeBridge.loadTemplateNative()) return new long[0];
         try {
             long[] out = nativeFindStringXRefs(libraryName, stringAddress, maxResults);
             return out != null ? out : new long[0];

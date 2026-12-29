@@ -8,7 +8,7 @@ import com.bytedance.shadowhook.ShadowHook;
 import java.util.Locale;
 
 /**
- * Safe Java wrapper around the optional native ShadowHook scaffold.
+ * Shared entry for the ARM64 guest and the universal template native runtime.
  *
  * <p>All public methods catch failures and return status text/codes instead of crashing the target app.
  * Keep that pattern in your own module: hooks should fail closed and leave the original app behavior intact.</p>
@@ -16,6 +16,7 @@ import java.util.Locale;
 public final class NativeBridge {
     private static boolean libraryLoadTried;
     private static volatile boolean libraryLoaded;
+    private static volatile String loadStatus = "Native helpers have not started";
     private static boolean shadowHookInitTried;
     private static int shadowHookErrno = Integer.MIN_VALUE;
     private static final Object SETTINGS_LOCK = new Object();
@@ -24,14 +25,13 @@ public final class NativeBridge {
     private NativeBridge() {}
 
     public static synchronized boolean isArmProcess() {
-        // Build.SUPPORTED_ABIS describes the device, not necessarily the ABI of this process
-        // (notably on x86 devices with a native bridge). os.arch is the running VM architecture.
+        // This hint is used only by the direct ARM build. A bridge can report aarch64 too.
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.US);
         return arch.equals("aarch64") || arch.startsWith("arm") || arch.contains("arm64");
     }
 
     public static synchronized int initShadowHook() {
-        if (!BuildConfig.HAS_NATIVE_RUNTIME) return -10;
+        if (!BuildConfig.HAS_NATIVE_RUNTIME || BuildConfig.HOUDINI) return -10;
         if (shadowHookInitTried) return shadowHookErrno;
         shadowHookInitTried = true;
         try {
@@ -60,8 +60,9 @@ public final class NativeBridge {
     public static synchronized boolean loadTemplateNative() {
         if (!BuildConfig.HAS_NATIVE_RUNTIME) return false;
         if (libraryLoadTried) return libraryLoaded;
-        if (!isArmProcess() || initShadowHook() != 0) return false;
+        if (!BuildConfig.HOUDINI && (!isArmProcess() || initShadowHook() != 0)) return false;
         libraryLoadTried = true;
+        loadStatus = "Loading native library";
         try {
             System.loadLibrary(TemplateConfig.NATIVE_LIBRARY_NAME);
             libraryLoaded = true;
@@ -69,7 +70,7 @@ public final class NativeBridge {
                 Log.i(TemplateConfig.LOG_TAG, "Loaded lib" + TemplateConfig.NATIVE_LIBRARY_NAME + ".so");
             }
         } catch (Throwable t) {
-            libraryLoaded = false;
+            loadStatus = "Native library unavailable (" + t.getClass().getSimpleName() + ")";
             if (TemplateConfig.VERBOSE_LOGS) {
                 Log.e(TemplateConfig.LOG_TAG, "Could not load lib" + TemplateConfig.NATIVE_LIBRARY_NAME + ".so", t);
             }
@@ -79,26 +80,34 @@ public final class NativeBridge {
 
     public static int installNativeHooks(Context context, String packageName) {
         FeatureState.bumpNativeInstallAttempts();
-        if (!TemplateConfig.ENABLE_NATIVE_SHADOWHOOK) return -10;
-        if (context == null || !TemplateConfig.shouldHook(context.getPackageName())) return -14;
-        if (!isArmProcess()) {
-            FeatureState.setLastMessage("Native hooks skipped: ShadowHook supports arm/arm64 only");
-            return -11;
-        }
-        int init = initShadowHook();
-        if (init != 0) {
-            FeatureState.setLastMessage("ShadowHook init failed: " + init);
-            return init;
+        if (!TemplateConfig.ENABLE_NATIVE_RUNTIME) return -10;
+        if (context == null || !TemplateConfig.shouldHook(packageName)
+                || !packageName.equals(context.getPackageName())) return -14;
+        if (BuildConfig.HOUDINI) {
+            if (TemplateConfig.ENABLE_IL2CPP_RUNTIME) {
+                FeatureState.setLastMessage("IL2CPP observer requires the direct ARM build");
+                return -20;
+            }
+        } else {
+            if (!isArmProcess()) {
+                FeatureState.setLastMessage("Native hooks skipped: ShadowHook supports arm/arm64 only");
+                return -11;
+            }
+            int init = initShadowHook();
+            if (init != 0) {
+                FeatureState.setLastMessage("ShadowHook init failed: " + init);
+                return init;
+            }
         }
         if (!loadTemplateNative()) {
             FeatureState.setLastMessage("Native library load failed");
             return -12;
         }
         try {
-            if (!updateSettings()) return -22;
-            String dataDir = context != null && context.getApplicationInfo() != null
-                    ? context.getApplicationInfo().dataDir : "";
-            int result = nativeInstallHooks(packageName != null ? packageName : "", dataDir,
+            if (!publishSettings(false)) return -22;
+            var info = context.getApplicationInfo();
+            String dataDir = info == null ? "" : info.dataDir;
+            int result = nativeInstallHooks(packageName, dataDir,
                     TemplateConfig.ENABLE_IL2CPP_RUNTIME, TemplateConfig.IL2CPP_LIBRARY_NAME);
             FeatureState.setLastMessage(result == 0 ? "Native startup accepted; see Status for readiness"
                     : "Native install returned " + result);
@@ -110,12 +119,12 @@ public final class NativeBridge {
         }
     }
 
-    public static synchronized String getNativeRecords() {
+    public static String getNativeRecords() {
         try {
             if (!BuildConfig.HAS_NATIVE_RUNTIME) return "Java-only module";
-            if (!libraryLoaded) return "Native helpers have not started";
-            String records = nativeGetShadowHookRecords();
-            return records == null || records.isEmpty() ? "No ShadowHook records yet" : records;
+            if (!libraryLoaded) return loadStatus;
+            String records = nativeGetRecords();
+            return records == null || records.isEmpty() ? "No native records yet" : records;
         } catch (Throwable t) {
             return "Records unavailable: " + t.getMessage();
         }
@@ -154,6 +163,6 @@ public final class NativeBridge {
     // method table in app/src/main/cpp/template_native.cpp.
     private static native int nativeInstallHooks(String packageName, String dataDir,
                                                 boolean il2cppEnabled, String il2cppLibrary);
-    private static native String nativeGetShadowHookRecords();
+    private static native String nativeGetRecords();
     private static native boolean nativeUpdateSettings(boolean enabled, String[] keys, double[] values);
 }

@@ -211,15 +211,17 @@ Runtime::~Runtime() {
     if (worker_.joinable()) worker_.join();
 }
 void Runtime::schedule() {
-    if (!started_ || stopping_ || plan_.retired()) return;
-    if (plan_.empty()) { status_ = plan_.status(); return; }
+    if (!started_ || stopping_ || plan_.retired() || plan_.empty()) return;
     pending_ = true;
-    if (!worker_.joinable()) worker_ = std::thread(&Runtime::run, this);
     changed_.notify_one();
 }
 void Runtime::start() {
     std::lock_guard lock(mutex_);
+    if (stopping_ || plan_.retired()) throw std::logic_error("Native runtime retired");
     if (started_) return;
+    // Construct before publishing startup. A failed allocation or thread creation can be retried.
+    if (plan_.empty()) status_ = plan_.status();
+    else worker_ = std::thread(&Runtime::run, this);
     started_ = true;
     schedule();
 }
@@ -235,9 +237,11 @@ void Runtime::refresh() {
     schedule();
 }
 std::string Runtime::status() const {
-    if (plan_.retired()) return "Native features: retired; restart required";
     std::lock_guard lock(mutex_);
-    if (!plan_.empty() && plan_.pending()) return "Native features: settings pending\nLast completed update\n" + status_;
+    if (plan_.retired()) return "Native features: retired; restart required";
+    // Publication of a gate can precede construction of its human-readable status.
+    if (started_ && !plan_.empty() && status_generation_ != generation_)
+        return "Native features: settings pending\nLast completed update\n" + status_;
     return status_;
 }
 void Runtime::run() {
@@ -257,6 +261,7 @@ void Runtime::run() {
             auto status = plan_.status();
             std::lock_guard lock(mutex_);
             status_ = std::move(status);
+            status_generation_ = generation;
         } catch (...) {
             plan_.retire();
             std::lock_guard lock(mutex_);

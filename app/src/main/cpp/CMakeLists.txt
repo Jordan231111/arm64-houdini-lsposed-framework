@@ -6,17 +6,28 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
-find_package(shadowhook REQUIRED CONFIG)
-
 add_library(template_native SHARED
         template_native.cpp
         feature_runtime.cpp
         module_features.cpp
-        native_utils.cpp
-        library_observer.cpp
-        il2cpp_runtime.cpp
-        il2cpp_observer.cpp
 )
+
+option(TEMPLATE_HOUDINI "Build the self-contained ARM64 guest runtime" ON)
+if(TEMPLATE_HOUDINI)
+    if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
+        message(FATAL_ERROR "The native bridge runtime requires arm64-v8a")
+    endif()
+    target_compile_definitions(template_native PRIVATE TEMPLATE_HOUDINI=1)
+else()
+    find_package(shadowhook REQUIRED CONFIG)
+    target_sources(template_native PRIVATE
+            native_utils.cpp
+            library_observer.cpp
+            il2cpp_runtime.cpp
+            il2cpp_observer.cpp
+    )
+    target_link_libraries(template_native PRIVATE shadowhook::shadowhook)
+endif()
 
 if(NOT DEFINED TEMPLATE_VERBOSE_LOGS)
     set(TEMPLATE_VERBOSE_LOGS 0)
@@ -38,7 +49,6 @@ target_link_options(template_native PRIVATE
 )
 
 target_link_libraries(template_native PRIVATE
-        shadowhook::shadowhook
         log
         android
         dl

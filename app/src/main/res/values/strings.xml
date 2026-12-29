@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LSPosed Universal Template</string>
-    <string name="xposed_description">Modern libxposed API 102 template for rooted Vector and rootless LSPatch 1.2, with a movable Nyx-styled overlay and optional ShadowHook native scaffold.</string>
+    <string name="app_name">ARM64 Houdini LSPosed Framework</string>
+    <string name="xposed_description">API 102 module with a movable menu and optional ARM64 native bridge support.</string>
     <string name="launcher_instructions">%1$s\n\nFirst configured app: %2$s\n\nOpen the configured app to use the menu. Tap the floating bubble to open it, or drag the bubble or panel header to move it.\n\nTo change the app list, run tools/configure-template.py in the module project and rebuild. Update the module in Vector or replace the embedded bundle.</string>
 </resources>

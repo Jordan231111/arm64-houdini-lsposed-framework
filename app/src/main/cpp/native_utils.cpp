@@ -32,14 +32,6 @@
 
 namespace native_utils {
 
-std::string copy_utf_chars(JNIEnv *env, jstring value) {
-    if (!value) return {};
-    auto release = [env, value](const char* text) { env->ReleaseStringUTFChars(value, text); };
-    std::unique_ptr<const char, decltype(release)> text(env->GetStringUTFChars(value, nullptr), release);
-    if (!text) throw std::bad_alloc(); // Stop JNI work and preserve any pending Java exception.
-    return std::string(text.get());
-}
-
 std::vector<MemoryRange> process_ranges() {
     std::vector<MemoryRange> ranges;
     std::unique_ptr<FILE, decltype(&std::fclose)> maps(std::fopen("/proc/self/maps", "r"), &std::fclose);

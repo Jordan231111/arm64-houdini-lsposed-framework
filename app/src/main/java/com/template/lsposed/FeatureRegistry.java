@@ -11,6 +11,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -184,7 +186,7 @@ public final class FeatureRegistry {
         if (!initialized) {
             register(Feature.bool(KEY_ENABLED, "Module enabled", true));
             register(Feature.bool(KEY_NATIVE_HOOKS, "Native helpers at startup",
-                    TemplateConfig.ENABLE_NATIVE_SHADOWHOOK));
+                    TemplateConfig.ENABLE_NATIVE_RUNTIME));
             register(Feature.number(KEY_MULTIPLIER, "Example multiplier", 1f, 1f, 30f, 0.1f));
             registering = true;
             try {
@@ -482,7 +484,8 @@ public final class FeatureRegistry {
             out.write(bytes);
             out.getFD().sync();
         }
-        if (!tmp.renameTo(file)) throw new IOException("Could not replace settings");
+        // File.renameTo cannot replace an existing destination on every host.
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static synchronized void load() throws IOException {

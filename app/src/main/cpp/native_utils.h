@@ -2,6 +2,7 @@
 
 #include <jni.h>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,14 @@ namespace native_utils {
  * Called from template_native.cpp's JNI_OnLoad. Returns true on success.
  */
 bool register_natives(JNIEnv *env);
-std::string copy_utf_chars(JNIEnv *env, jstring value);
+
+inline std::string copy_utf_chars(JNIEnv *env, jstring value) {
+    if (!value) return {};
+    auto release = [env, value](const char* text) { env->ReleaseStringUTFChars(value, text); };
+    std::unique_ptr<const char, decltype(release)> text(env->GetStringUTFChars(value, nullptr), release);
+    if (!text) throw std::bad_alloc(); // Stop JNI work and preserve any pending Java exception.
+    return std::string(text.get());
+}
 
 struct MemoryRange {
     uintptr_t begin{0}, end{0};

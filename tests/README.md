@@ -38,7 +38,7 @@ python3 tests/device/check_guest.py --device DEVICE_SERIAL --runs 5 --output art
 ```
 
 It checks debug and minified release, Java-only builds, a missing library, a library loaded
-after startup, a direct-only observer request, concurrent startup and an offline debug symbol match. Results include
+after startup, an enabled observer waiting for an absent engine, concurrent startup and an offline debug symbol match. The late-load case also checks real guest export lookup, reads, data writes/restoration, rejection of code writes, pattern scans and compiler-relaxed string references. Results include
 per-process installation time, Android launch time and proportional set size. For API 102 loader
 coverage use the [embedded test](#embedded-apk-integration).
 
@@ -105,8 +105,8 @@ python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
 ```
 
 The builder creates a random package identity, an owned ARM64 native/Java host plus a configuration
-split, and an isolated configured module copy. By default, the guest adapter reports each
-settings change and the host computation stays unchanged. Add `--java-only` for Java or
+split, and an isolated configured module copy. By default, the guest adapter hooks the owned host function; settings change its actual result
+and prerequisite removal restores the original. Add `--java-only` for Java or
 `--direct-arm` for the original direct ARM fixture. Run the same checker on any fixture.
 On MuMu 15 pass `--ui32` to the checker if the system UI Automator process crashes at shutdown.
 This changes the UI test client only. The guest app remains ARM64.
@@ -114,6 +114,46 @@ The fixture uses the delivery packager and checks its final embedded bytes. The 
 the visible settings after a cold restart using ordinary ADB. It also verifies live native settings,
 dependency gating, the host computation, exact entry,
 late registration, host removal of the bubble, activity recreation, rotation and resume.
+
+## Guest hook and engine acceptance
+
+The standalone probe builds a uniquely named ARM64 app with a temporary QA signer and removes
+only that app. It retains the tested APK, unstripped library and JSON next to `--output`.
+It does not change the module's signing profile or production certificate pin.
+
+```sh
+python3 tests/device/run_guest_probe.py --device DEVICE_SERIAL \
+  --source tests/device/guest_hook_probe.cpp \
+  --extra-source app/src/main/cpp/native_utils.cpp \
+  --extra-source app/src/main/cpp/guest_hook.cpp --output artifacts/guest-hooks.json
+```
+
+The 22 checks cover warmed entries, short adjacent functions, ADR/ADRP, branches, integer
+literal loads, scratch-register preservation, call-original, rejected encodings, duplicate
+ownership, 40,000 concurrent proxy calls and 100 restore/reinstall cycles. Timing is a single
+100,000-call sample of an instrumented proxy, not a game-performance comparison.
+
+For a separate authorized engine app, the builder uses the configured signing profile and
+produces a disposable module. The checker requires rooted Vector with its CLI, restarts the
+selected target, collects the native result, disables/uninstalls the diagnostic module and
+stops the target. It leaves the target installed. It does not enroll any other package.
+
+```sh
+python3 tests/device/build_guest_engine_fixture.py --package com.example.unrealapp \
+  --family unreal --engine-library libUE4.so --output artifacts/unreal-probe
+python3 tests/device/check_guest_engine.py --device DEVICE_SERIAL \
+  --fixture artifacts/unreal-probe/fixture.json --output artifacts/unreal-result.json --restart-target
+```
+
+This verifies the real guest engine image plus hooks on our own functions within its process;
+it does not exercise Unreal object access or gameplay. For real IL2CPP framework calls, build
+with `--family il2cpp --managed --engine-library libil2cpp.so`. That path waits for observed
+managed readiness, then checks primitive/string/Int64 invocation, exception handling and
+method-pointer calibration. Neither maintained route needs Frida.
+
+Keep engine-family results separate in the [matrix](../docs/COMPATIBILITY.md). The optional
+[application example](../examples/README.md) is an additional gameplay acceptance case, not
+part of the shipped module or a substitute for the generic native/Unreal checks.
 
 The native feature suite covers failed installation/removal, dependency resource retention,
 retirement, rapid coalesced updates and graphs spanning several atomic gate words.

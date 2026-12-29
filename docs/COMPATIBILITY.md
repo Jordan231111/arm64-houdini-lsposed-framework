@@ -1,65 +1,95 @@
-# Compatibility and migration
+# Compatibility, parity and acceptance
 
-[Guest design](ARM64_HOUDINI_FRAMEWORK.md) · [Reproduce the checks](../tests/README.md) · [Upstream integration](FEATURE_ADAPTERS.md)
+[Guest architecture](ARM64_HOUDINI_FRAMEWORK.md) · [Optional starters](../examples/README.md) · [Reproduction](../tests/README.md)
 
-This matrix covers the local rewrite of [3acf3b3](https://github.com/Jordan231111/arm64-houdini-lsposed-framework/tree/3acf3b39283193ca94fa0186534703475d0f6aa4)
-based on [e3a6ac5](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928).
-The test environment was MuMu Android 15, API 35, with an x86_64 primary ABI, advertised ARM64
-support, a 4 KiB page size and `libnb.so` as the configured native bridge. The ARM64 test process
-reported `aarch64` to Java. These observations establish translation compatibility on this image.
-They do not establish the vendor, version, execution tier or cache layout of the translator.
+The template remains app-neutral. `app/src/main` contains no application-specific bindings,
+package allowlists beyond the configurable example scope, gameplay functions or address tables.
+Optional adapters live under `examples/`; acceptance implementations live under `tests/device/`.
 
-**Verified** means a test exercised the described result. **Implemented** means a path is
-present with limited evidence. **Untested** marks an environment or integration still requiring
-evidence. **Unsupported** marks a technical or design boundary. **Policy-restricted** marks an
-excluded capability in this rewrite. These labels apply to individual operations.
+The universal-template baseline is [e3a6ac5](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928),
+also the upstream HEAD checked during this continuation. The earlier rewrite ended at `bd42aab`.
+All continuation work is local. **Verified** means the specified operation ran; **Implemented**
+means code exists without complete runtime coverage; **Unsupported** is an explicit boundary;
+**Untested** means no claim is made for that integration or environment.
 
-## What ran
+## Operation-by-operation parity
 
-| Capability | Status | Scope and evidence |
+| Universal-template operation | Guest status | Implementation and difference |
 | --- | --- | --- |
-| ARM64 guest load | Verified | The owned fixture loaded the sole ARM64 module library, called registered JNI methods and read status in debug and minified release. |
-| Java-only startup | Verified | Debug and release contained zero native libraries. The standalone test returned Java-only status with code `-10`. |
-| Missing module library | Verified | The test omitted the payload. Startup returned `-12`, status identified the linkage failure, and subsequent calls remained safe. |
-| Direct-only observer selected in a guest build | Verified | A release build explicitly requested the IL2CPP observer. The guest entry returned `-20` before loading native code. |
-| Scope mismatch | Verified | A missing context or inconsistent package returns `-14` before native loading in a native build. Host tests cover process scope and repeated package callbacks. |
-| Simultaneous startup | Verified | Eight concurrent callers each made 25 install and status requests. Host tests also recreate and retire native runtimes, exercise gates and force cleanup failures. |
-| Feature settings and storage | Verified | Synthetic host tests cover invalid files, concurrent saves, late controls, generation ordering and retention of dependencies. Device tests cover settings after cold restart. |
-| Late guest library | Verified | The test saw an initial waiting state and later observed an explicitly loaded second ARM64 library after a refresh. A partial basename did not match. |
-| Duplicate guest library names | Implemented | More than one exact match reports ambiguous. A real process with two same-name images was not available for validation. |
-| API 102 embedded delivery | Verified | LSPatch 1.2 build 487 loaded a renamed release module in an owned split APK. Ten UI and lifecycle checks passed, including JNI settings and Activity replacement. |
-| Isolated window input | Verified | Separate instrumentation verified input routing, presets, dragging, hiding and replacement of the Activity. |
-| Named and installed apps | Verified for launch and packaged ABI only | The modules were tested in owned hosts. Five unmodified apps reached resumed Activities. The engine detector read ARM64 Unity and IL2CPP markers from each package. No gameplay, account flow or module integration in those apps was tested. |
-| Direct ARM backend | Verified for builds only | The retained universal backend builds ARM32 and ARM64. In the unmodified reference, ShadowHook reported error 12 during linker initialization on this MuMu image. Use the guest build here. |
-| Guest status and source marker | Verified | The debug ARM64 PC resolved to the startup marker in the matching unstripped module. No PC was reported in release. |
-| Android trace event | Verified | An app-scoped Android trace recorded matching start and end events on the same thread around the debug startup callback. |
-| Existing host to guest evidence | Verified on synthetic records | The offline tool accepts unique pairs with the matching build ID and rejects conflicts, missing addresses and stale builds. It cannot validate who produced the map or infer the translation lifetime. |
-| Rooted Vector, physical ARM and other Android versions | Untested | The device checks used the embedded API 102 loader and standalone fixtures on API 35. ARM32 execution, other bridges, physical devices, Android 9 and actual 16 KiB kernels still need coverage. |
-| Signing and release | Verified with an isolated QA identity | Clean builds used a disposable profile in a separate source tree. The configured shared signing identity, live CI and publication were not exercised. |
+| Configure package, scope, JNI name and library together | Verified | Existing configuration tool and metadata contract retained. Configure a unique module ID before installation. |
+| Package/process filters, Application handoff, Activity replacement | Verified | Existing Java entry and bootstrap retained. LSPatch and rooted Vector delivery exercised. |
+| Menu, BOOL/FLOAT/integer/choice controls, persistence and revision ordering | Verified | Existing registry/UI APIs retained. Ten embedded UI/lifecycle checks passed with a real modified native function. |
+| `NativeBridge` load/install/status/settings | Verified | One guest JNI library, synchronized initialization and settings publication. Status does not load code. |
+| Native-disabled / missing-library paths | Verified | Java-only and linkage-failure fallbacks retained; no direct-backend fallback is silently attempted. |
+| `NativeUtils.findModule` | Verified | Guest program headers provide load bias and segment bounds. Exact path/basename matching rejects ambiguity. |
+| `NativeUtils.resolveSymbol` / C++ `resolve_export` | Verified | Bounded GNU/SysV dynamic-table lookup in the exact guest ELF. This crosses class-loader namespace visibility without private linker structures or loading another image. No dependency export, TLS, IFUNC or symbol-version resolver is promised. |
+| `NativeUtils.readMemory`, `patternScan` and C++ bounded scans | Verified | Same facade and limits; reads operate within live readable mappings in this process. A snapshot is not a lifetime lock. No remote-process API is added. |
+| `NativeUtils.writeMemory` | Verified for data and code-write rejection | Guest data writes restore permissions. Guest ELF code and host executable mappings are rejected before copying. Raw writes are not a translation-cache patch API. |
+| `NativeUtils.findStringXRefs` | Verified on compiler-relaxed guest references and host fixtures | Recognizes ADR and ADRP+ADD/LDR. Candidates remain heuristics, not proof of a function boundary. C++ method name is retained for compatibility. |
+| Native feature graph, gates, apply/remove and settings coalescing | Verified | Same `features::Runtime` and dependency model. A retired runtime does not restart. |
+| Inline hook and call-original | Verified for the exercised AAPCS64 entries | New `guest::Hook`; one four-byte branch, expected-live-word check and retained original trampoline. Not a ShadowHook SHARED-chain emulation. Existing ShadowHook adapters need an explicit hook-site port. |
+| Short neighboring functions | Verified | Eight-byte neighbors and four-byte branch/return entries were exercised. There is no automatic 16-byte fallback. |
+| Relocation | Verified for ordinary copied instructions, ADR, ADRP, B, CBZ/TBZ, integer literal loads and RET | B.cond relocation exists but incoming condition flags are not part of the ordinary C function-call contract. Callers must establish the entry ABI. BL/BLR, BTI/PAC/authenticated entries, SIMD/prefetch literal entries and unknown system forms are rejected. This is not a complete ARM64 instruction instrumentation engine. |
+| Hot translated code, removal and original restoration | Verified on the measured bridge | Each function was warmed with 20,000 calls; 100 remove/reinstall cycles passed. No blind copying between file-offset aliases and no translator-cache writes. |
+| Concurrent callbacks | Verified for stable installation | Four threads made 40,000 proxy calls while an atomic setting changed. Arbitrary installation/removal during racing third-party patchers and code unload is not established. |
+| Trampoline allocation | Verified with module-owned islands and earlier memfd probes | 512 128-byte slots in this module's ELF, then non-destructive nearby allocation attempts. Both target and resume branches must fit. No `MAP_FIXED` overwrite of someone else's mapping. Exhaustion/out-of-range fails explicitly. |
+| Delayed library discovery | Verified in the owned embedded host | `guest::LibraryWatch` polls guest program headers at 200 ms until a match. It is one-shot discovery, not engine readiness or an unload observer. Explicit owner refresh remains supported. |
+| Shared IL2CPP `Runtime` API | Verified on two real apps plus host contracts | Same class/method/field/type/invocation/root/generation core; guest environment distinguishes guest `PF_X` from host NX mappings. |
+| IL2CPP readiness observer | Verified | Observes a completed `il2cpp_runtime_invoke`, attaches a guest worker, verifies core metadata, then removes the readiness hook. No metadata readiness is inferred from a mapped library alone. |
+| IL2CPP shutdown/retirement | Implemented, limited live coverage | Shutdown hook installed; host retirement tests retained. Arbitrary `dlclose`, engine unload/reload, and a real shutdown racing all callbacks remain untested. Guest observer is process-scoped. |
+| Library pinning | Conditional | `RTLD_NOLOAD` pin where namespace visibility permits it; otherwise checked borrowed guest-image access. The adapter must keep the engine resident and retire before teardown. |
+| Direct ARM backend | Build coverage retained | ShadowHook, the direct loader observer and ARM32/ARM64 remain selectable with `-Ptemplate.houdini=false`. Earlier MuMu initialization returned ShadowHook error 12. This pass does not claim direct-backend runtime success on this translator. |
+| Configuration, APK checks, signing, LSPatch packaging, offline ELF tools | Retained | QA builds use an isolated certificate and source copy. The repository's production certificate pin is unchanged. |
+| Debug startup PC, symbolization and Android trace marker | Retained and device exercised | Source marker is an owned guest location; matching APK/unstripped ELF and build identity are required. |
+| Automatic host-JIT-PC to guest-PC mapping, breakpoints/watchpoints, instruction/data-access tracing | Unsupported | The offline resolver consumes supplied exact pairs. No live translator map or cache-lifetime tracking is implemented. Issue #1 is not closed by an inline-hook test. |
 
-## Migration from the old framework
+## Acceptance by engine family
 
-| Historical capability or request | Status in the guest build | Reason or replacement |
+These are distinct claims, not interchangeable evidence.
+
+| Family/application | Verified result | Missing or untested |
 | --- | --- | --- |
-| Scope and lifecycle | Verified | Keep the package and process allowlists, API 102 attach handoff, application bootstrap, feature registry and overlay callbacks. The old Activity smoke counter and legacy manifest markers are removed. |
-| Package and saved preferences | Changed | Configure a unique package before installation. The example ID `com.template.lsposed` is shared with the template. The old `.rt_state` is left untouched. The registry starts with defaults when `.<applicationId>.settings.json` is absent. There is no automatic conversion of previous settings. |
-| Long blocking waits for a list of names | Replaced | Use a waiting feature group, a guest linker snapshot and an explicit owner readiness event. The old timeout and global target library array are removed. |
-| Global installer result and patch records | Replaced | Status reports the native loader, ABI, feature states and failures. Opening it before startup has no load side effect. There is no guest patch ledger. |
-| Automatic discovery of arbitrary delayed loads and unloads | Unsupported | The guest build registers no private translator or loader callbacks. The owning adapter must signal readiness and retire before teardown. |
-| Direct ARM NativeUtils and IL2CPP observer | Unsupported in guest mode | These remain in the direct ARM variant. The guest Java facade returns documented fallbacks. Selecting the direct-only observer in guest mode fails explicitly. |
-| Remote or arbitrary live memory operations | Policy-restricted | No new mechanism for scanning, reading or writing another app’s live memory, changing page protections or resolving private symbols was implemented. Offline inspection is limited to provided files. |
-| Alias-aware code writes and branch replacement | Policy-restricted | No copying patches between guest aliases, writing instructions into live code, redirecting execution or modifying a translated cache. An identical file offset alone does not prove execution identity. |
-| General-purpose guest interception | Policy-restricted | The old inline engine, instruction relocation, executable veneers and call-original trampolines were not ported. The template’s separate direct ARM components remain available in their original configuration. |
-| Live JIT mapping and breakpoints in [issue 1](https://github.com/Jordan231111/arm64-houdini-lsposed-framework/issues/1) | Policy-restricted | No live translator cache discovery, trap insertion, guest or host breakpoint management, watchpoints, arbitrary instruction tracing, or attribution of live data accesses. This leaves the live part of the issue open. |
-| Deriving a guest instruction from a host PC alone | Technically unsupported | The public bridge loading contract provides no portable instruction correspondence. A trace timestamp or guest file offset cannot supply the missing relation. The offline tool requires explicit pairs. |
-| API 101, Android 8 and hot reload | Unsupported | This branch follows the template’s API 102 and API 28 minimums and process-lifetime ownership. Reloading active callbacks and native workers in place is disabled. |
+| Custom native: disposable ARM64 app | 22 native hook checks, short functions, call-original, scalar/pointer relocation, fail-closed cases, concurrency and restoration. | Other calling conventions, arbitrary mid-block interception, floating aggregate ABIs and code-unload races. |
+| Custom native: owned split APK through LSPatch 1.2 build 487 | Ten checks: actual function output follows menu settings; prerequisite removal restores the original; cold restart, Activity replacement, rotation, input and persistence pass. | Other embedded loaders and operating systems. |
+| IL2CPP: Archero 8.5.1 (14891), rooted Vector | Optional example binds through metadata, installs guest hooks, changes visual scale 1→2→1 from the menu and restores 2 after a cold restart. Observed outgoing −150→−300 at 2× damage and hero −100→0 with Godmode. | Complete reference feature parity, other chapters/modes, prolonged play, every weapon/target, and a physical ARM device. Defense 2× was enabled and a 50-HP loss observed, but the short periodic sample did not retain that exact incoming-call pair. |
+| IL2CPP: Epic Conquest 2 3.2.3 | Vector-delivered release diagnostic binds real exports, invokes Int32 and string methods, preserves exact Int64, captures a managed exception and calibrates two method-pointer slots. | Game-specific feature behavior is not claimed. |
+| IL2CPP: Neural Cloud 2.0.4 | Same independent managed checks; calibration found four slots. | Game-specific feature behavior is not claimed. |
+| Unreal: Hello Neighbor 2.3.55 (648) | Vector-delivered release identifies the real ARM64 `libUE4.so` and its JNI export, then passes the owned native hook suite inside that application process. | No Unreal gameplay function, UObject traversal, FName pool, object array, GWorld, ProcessEvent, SDK layout, GC or render-thread integration was validated. The Unreal starter deliberately waits for reviewed bindings. |
+| Mono, Flutter, Godot and other engines | No engine-specific acceptance in this pass. | Generic native primitives do not establish those engines' object models or feature compatibility. |
 
-## How to interpret success
+The current rooted instance reported Vector **2.0 / 3046**; module logging reported framework API
+**101** while the API-102-built module loaded. The separate LSPatch test exercises the API 102
+embedded route. Do not rewrite these observations as a live Vector 2.2 verification.
 
-A successful launch measures first display. Native status requires a successful registered call.
-An active feature requires its own validated readiness evidence. The embedded test checks the
-module’s computed setting independently of the unchanged host function. A result at any one
-of these levels does not prove the others.
+## Archero reference feature mapping
 
-The [guest guide](ARM64_HOUDINI_FRAMEWORK.md) records behavior, limitations and provenance.
-The [license](../LICENSE) and any separately granted rights need review before public distribution.
+Reference source: [e34f972](https://github.com/Jordan231111/Archero/tree/e34f972635d0a94340328efcc7907419074ede43).
+Its documented prior gameplay testing used 8.5.0; this pass installed 8.5.1 from Google Play.
+The optional example is intentionally smaller and does not add game logic to the shipped module.
+
+| Reference feature group | Optional example | Reusable infrastructure / remaining work |
+| --- | --- | --- |
+| Godmode, damage | Implemented and live exercised | Metadata binding, typed scalar proxy, call-original, settings and local solo-mode checks. Damage range in this example is 1–10×; Max is not implemented. |
+| Defense | Implemented; limited live evidence | 1–10× division; isolated paired-hit coverage remains desirable. |
+| Player size | Implemented and live exercised | Float argument hook and a verified owner-thread update; 1–3× in this example. |
+| Attack while moving / attack rate | Not ported | Needs the corresponding animation/controller bindings and feature-specific tests. |
+| Player/enemy movement, attachment | Not ported | Needs validated Vector3 ABI, collision/room rules and object ownership. |
+| Flight, shooting through walls | Not ported | Requires target counters/layers and reversible gameplay rules, beyond the generic hook primitive. |
+| Enemy death, healing, death scale | Not ported | Requires target lifecycle and damage semantics. |
+| Shield, XP, level cap and skill actions | Not ported | The reference's command queue/action controls extend the universal template; requests, expiry, owner-thread execution and target rules need an optional adapter. |
+| Rewarded-ad and detection-suppression integrations | Not ported | Not part of this app-neutral infrastructure acceptance. |
+
+## Environment and remaining boundaries
+
+Measured on MuMu Android 15/API 35, x86_64 primary ABI, ARM64 guest libraries and a 4 KiB kernel.
+The process loaded `/system/lib64/libnb.so` and `/system/lib64/libhoudini.so`; the latter exposed
+Native Bridge interface 7. A captured Houdini build ID was
+`9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177`. This identifies the observed image, not every Houdini release.
+
+Physical ARM, other Android releases/bridges, actual 16 KiB execution, ARM32 execution and
+hot reload remain untested or unsupported as described above. A direct Frida-host-to-guest
+diagnostic transport crashed in real and disposable apps; it is retained only in the external
+engineering review's experimental files. It is not the supported runtime or acceptance route.
+
+No complete equivalence to the reference game module or universal translator coverage is claimed.
+The engineering report and raw receipts are in the separate local `houdini-review` directory.

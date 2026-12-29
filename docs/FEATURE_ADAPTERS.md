@@ -76,9 +76,11 @@ and joins its worker. An adapter blocked indefinitely inside an engine call stil
 
 ## Executable example
 
-The default [guest fixture](../tests/device/guest_adapter.cpp) publishes a scaled value in
-its worker status while the host calculation stays unchanged. The [late-load fixture](../tests/device/guest_late.cpp)
-demonstrates an explicit readiness event and exact guest library names.
+The [guest fixture](../tests/device/guest_adapter.cpp) resolves an owned native export, installs
+a `guest::Hook`, and changes the host's actual calculation using settings and a dependency gate.
+Disabling the prerequisite restores the original. The [late-load fixture](../tests/device/guest_late.cpp)
+demonstrates an explicit readiness event and exact guest library names. Optional
+[engine starters](../examples/README.md) remain outside the shipped source set.
 
 In direct ARM mode the [owned native fixture](../tests/device/feature_adapter.cpp) observes a host library, resolves
 its exported C function, installs a ShadowHook shared proxy, consumes the multiplier setting and

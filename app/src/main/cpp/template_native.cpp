@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "native_utils.h"
+#include "il2cpp_observer.h"
 #if TEMPLATE_HOUDINI
 #include "arm64_guest.h"
 #else
@@ -23,10 +24,7 @@ jint install(JNIEnv* env, jclass, jstring package, jstring data_dir,
              jboolean il2cpp_enabled, jstring library_name) {
     try {
         std::lock_guard lock(installation_mutex);
-#if TEMPLATE_HOUDINI
-        if (il2cpp_enabled) return -20;
-        (void)library_name;
-#else
+#if !TEMPLATE_HOUDINI
         // Java initializes the same process-wide SHARED instance. Repeating this with the
         // same mode is supported; mixing UNIQUE/SHARED defaults is deliberately avoided.
         const int error = shadowhook_init(SHADOWHOOK_MODE_SHARED, false);
@@ -41,14 +39,12 @@ jint install(JNIEnv* env, jclass, jstring package, jstring data_dir,
             module_started = true;
         }
         module_features::runtime().start();
-#if !TEMPLATE_HOUDINI
         if (il2cpp_enabled) {
             std::string reason;
             if (!il2cpp::start_observer(native_utils::copy_utf_chars(env, library_name), reason,
                     [](il2cpp::Runtime&) { module_features::runtime().refresh(); },
                     [] { module_features::runtime().retire(); })) return -20;
         }
-#endif
         return 0; // Startup accepted, not proof that a target engine or feature is ready.
     } catch (...) { return -21; }
 }
@@ -57,6 +53,7 @@ jstring records(JNIEnv* env, jclass) {
     try {
 #if TEMPLATE_HOUDINI
         std::string out = guest::status();
+        out += "\nIL2CPP: " + il2cpp::observer_status();
 #else
         std::string out = "Native helpers: available\nIL2CPP: " + il2cpp::observer_status();
 #endif
@@ -112,8 +109,6 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeUpdateSettings", "(Z[Ljava/lang/String;[D)Z", reinterpret_cast<void*>(settings)},
     };
     if (env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return JNI_ERR;
-#if !TEMPLATE_HOUDINI
     if (!native_utils::register_natives(env)) return JNI_ERR;
-#endif
     return JNI_VERSION_1_6;
 }

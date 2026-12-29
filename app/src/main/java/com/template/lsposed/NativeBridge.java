@@ -83,12 +83,7 @@ public final class NativeBridge {
         if (!TemplateConfig.ENABLE_NATIVE_RUNTIME) return -10;
         if (context == null || !TemplateConfig.shouldHook(packageName)
                 || !packageName.equals(context.getPackageName())) return -14;
-        if (BuildConfig.HOUDINI) {
-            if (TemplateConfig.ENABLE_IL2CPP_RUNTIME) {
-                FeatureState.setLastMessage("IL2CPP observer requires the direct ARM build");
-                return -20;
-            }
-        } else {
+        if (!BuildConfig.HOUDINI) {
             if (!isArmProcess()) {
                 FeatureState.setLastMessage("Native hooks skipped: ShadowHook supports arm/arm64 only");
                 return -11;

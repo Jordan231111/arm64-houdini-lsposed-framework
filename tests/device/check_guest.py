@@ -77,7 +77,7 @@ def build(work, apk, package, mode):
 
 def measure_host(device, apk, package, runs, mode):
     java_only = mode.startswith("java-")
-    expected = -10 if java_only else {"missing": -12, "observer": -20}.get(mode, 0)
+    expected = -10 if java_only else {"missing": -12}.get(mode, 0)
     executable = sdk_tool(Toolchain(ROOT).sdk / "platform-tools", "adb")
 
     def adb(*parts):
@@ -87,6 +87,7 @@ def measure_host(device, apk, package, runs, mode):
         token = uuid.uuid4().hex
         started = adb("shell", "am", "start", "-S", "-W", "-n", package + "/org.template.guest.GuestChecks",
                       "--ez", "late", str(mode == "late").lower(),
+                      "--ez", "observer", str(mode == "observer").lower(),
                       "--es", "token", token, "--ez", "race", str(race).lower(), "--ei", "expected", str(expected))
         end = time.monotonic() + 15
         while True:
@@ -105,12 +106,14 @@ def measure_host(device, apk, package, runs, mode):
             raise AssertionError(row)
         if mode == "missing" and "UnsatisfiedLinkError" not in row["status"]:
             raise AssertionError(row)
-        if (java_only or mode == "observer") and row["status"] != before:
+        if java_only and row["status"] != before:
             raise AssertionError(row)
         if expected == 0:
             if row["bits"] != 64 or "arm64-v8a (64-bit JNI)" not in row["status"]:
                 raise AssertionError(row)
             if mode == "late" and "late_image: active" not in row["status"]:
+                raise AssertionError(row)
+            if mode == "observer" and "waiting for guest library" not in row["status"]:
                 raise AssertionError(row)
             if ("Startup guest PC:" in row["status"]) != (mode == "debug"):
                 raise AssertionError(row)
@@ -160,8 +163,16 @@ def main():
         run(sys.executable, project / "tools/configure-template.py", "--package", package + ".module",
             "--name", "Guest QA", "--target", package, "--native-lib", "guest_qa")
         wrapper = "gradlew.bat" if os.name == "nt" else "gradlew"
+        previous_mode = None
 
         def assemble(*tasks, java_only=False):
+            nonlocal previous_mode
+            if previous_mode is not None and previous_mode != java_only:
+                # AGP can retain a stale native-input directory when a project
+                # switches its source sets between native and Java-only builds.
+                subprocess.run([project / wrapper, f"-Ptemplate.javaOnly={str(java_only).lower()}",
+                                ":app:clean"], cwd=project, check=True, env=signing, timeout=120)
+            previous_mode = java_only
             subprocess.run([project / wrapper, f"-Ptemplate.javaOnly={str(java_only).lower()}",
                             "-Ptemplate.houdini=true", *tasks], cwd=project,
                            check=True, env=signing, timeout=600)
@@ -184,10 +195,15 @@ def main():
                         raise AssertionError(trace)
                     trace["frames"] = [Path(frame).name for frame in trace["frames"]]
                     results[mode]["symbolized"] = trace
-        shutil.copyfile(HERE / "guest_late.cpp", project / "app/src/main/cpp/module_features.cpp")
+        features_file = project / "app/src/main/cpp/module_features.cpp"
+        original_features = features_file.read_bytes()
+        shutil.copyfile(HERE / "guest_late.cpp", features_file)
         assemble(":app:assembleRelease")
         release = project / "app/build/outputs/apk/release/app-release.apk"
         results["late"] = measure_host(args.device, release, package, 1, "late")
+        # The observer case tests an absent engine, not the late-library feature
+        # worker's independently scheduled status publication.
+        features_file.write_bytes(original_features)
         config, = (project / "app/src/main/java").rglob("TemplateConfig.java")
         text, count = re.subn(r"ENABLE_IL2CPP_RUNTIME\s*=\s*(?:true|false);",
                               "ENABLE_IL2CPP_RUNTIME = true;", config.read_text())

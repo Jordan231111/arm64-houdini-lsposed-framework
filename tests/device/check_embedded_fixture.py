@@ -123,21 +123,6 @@ def main():
         adb("shell", "am", "start", "-W", "-n", host + "/" + fixture["activity"])
 
     def native_value(expected):
-        if guest:
-            click("Check native feature")
-            find(tree(), "Native fixture value 20")
-            open_panel()
-            expected_state = ("guest_check: disabled (requested=false)" if expected == 20 else
-                              f"guest_check: active (requested=true) scaled={expected}")
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline:
-                click("Status")
-                statuses = [n.get("text", "") for n in host_nodes(tree())]
-                if any(expected_state in text.splitlines() and "settings pending" not in text
-                       for text in statuses):
-                    click("X")
-                    return
-            raise AssertionError("Guest worker failed to publish " + expected_state)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             click("Check native feature")
@@ -198,8 +183,7 @@ def main():
         click("X"); native_value(enabled_value); open_panel()
         tap(switch("QA prerequisite")); click("X"); native_value(20); open_panel()
         tap(switch("QA prerequisite")); click("X"); native_value(enabled_value); open_panel()
-        checks.append("Guest JNI settings and prerequisite gating leave the host unchanged" if guest else
-                      "Java-only host function works throughout settings changes" if java_only else
+        checks.append("Java-only host function works throughout settings changes" if java_only else
                       "live JNI settings drive an owned native hook and prerequisite removal restores its original")
         tap(switch("Module enabled"))
         assert switch("Module enabled").get("text") == "OFF"

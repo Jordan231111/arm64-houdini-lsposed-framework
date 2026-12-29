@@ -1,7 +1,11 @@
 #include "native_utils.h"
 
 #include <android/log.h>
+#if !TEMPLATE_HOUDINI
 #include <shadowhook.h>
+#else
+#include "guest_exports.h"
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -44,7 +48,9 @@ std::vector<MemoryRange> process_ranges() {
             ranges.push_back({start, end, perms[0] == 'r', perms[1] == 'w', perms[2] == 'x'});
         }
         // A long pathname can span several chunks. Only the first contains a mapping header.
-        while (!std::strchr(line, '\n') && std::fgets(line, sizeof(line), maps.get())) {}
+        while (!std::strchr(line, '\n')) {
+            if (!std::fgets(line, sizeof(line), maps.get())) return ranges;
+        }
     }
     return ranges;
 }
@@ -311,6 +317,23 @@ jboolean native_write_memory(JNIEnv *env, jclass, jlong address_j, jbyteArray da
     uintptr_t address = static_cast<uintptr_t>(address_j);
     const MemoryRange *m = containing_mapping(maps, address, static_cast<std::size_t>(length));
     if (m == nullptr) return JNI_FALSE;
+#if TEMPLATE_HOUDINI
+    // Host NX does not mean guest data. Raw writes cannot promise translation
+    // invalidation or atomic instruction replacement; use guest::Hook for code.
+    struct CodeOverlap { uintptr_t begin, end; bool code{}; } query{address, address + static_cast<std::size_t>(length)};
+    dl_iterate_phdr([](dl_phdr_info* image, std::size_t, void* context) {
+        auto& q = *static_cast<CodeOverlap*>(context);
+        for (unsigned i = 0; i < image->dlpi_phnum; ++i) {
+            const auto& ph = image->dlpi_phdr[i];
+            if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) || ph.p_vaddr > UINTPTR_MAX - image->dlpi_addr) continue;
+            const auto lo = image->dlpi_addr + ph.p_vaddr;
+            if (ph.p_memsz > UINTPTR_MAX - lo) continue;
+            if (q.begin < lo + ph.p_memsz && lo < q.end) { q.code = true; return 1; }
+        }
+        return 0;
+    }, &query);
+    if (query.code || m->executable) return JNI_FALSE;
+#endif
 
     // Complete all allocation/JNI work before changing page permissions.
     std::vector<jbyte> buffer(static_cast<std::size_t>(length));
@@ -485,6 +508,9 @@ uintptr_t resolve_export(uintptr_t module_base, const char *symbol_name) {
         return 1;
     }, &lookup);
     if (lookup.path.empty()) return 0;
+    #if TEMPLATE_HOUDINI
+    return guest::resolve_image_export(module_base, symbol_name);
+    #else
     // ShadowHook uses xDL's loaded-image lookup (not XDL_TRY_FORCE_LOAD). Its close
     // releases the symbol-query wrapper; it does not dlclose the target library.
     void* image = shadowhook_dlopen(lookup.path.c_str());
@@ -492,6 +518,7 @@ uintptr_t resolve_export(uintptr_t module_base, const char *symbol_name) {
     void* symbol = shadowhook_dlsym_dynsym(image, symbol_name);
     shadowhook_dlclose(image);
     return reinterpret_cast<uintptr_t>(symbol);
+    #endif
 }
 
 std::vector<uintptr_t> find_adrp_add_xrefs(uintptr_t text_start, uintptr_t text_end,
@@ -505,6 +532,15 @@ std::vector<uintptr_t> find_adrp_add_xrefs(uintptr_t text_start, uintptr_t text_
 
     while (scan <= limit && results.size() < max_results) {
         uint32_t insn = *reinterpret_cast<const uint32_t *>(scan);
+        // LLD can relax ADRP+ADD into NOP+ADR for a nearby string. Preserve the
+        // historical API name while recognizing that equivalent direct form.
+        if ((insn & 0x9F000000U) == 0x10000000U && (insn & 31U) != 31U) {
+            std::int64_t displacement = ((insn >> 5) & 0x7FFFFU) * 4 + ((insn >> 29) & 3U);
+            if (displacement & (1LL << 20)) displacement -= 1LL << 21;
+            if (scan + displacement == target_va) results.push_back(scan);
+            scan += 4;
+            continue;
+        }
         if (!is_adrp(insn)) {
             scan += 4;
             continue;

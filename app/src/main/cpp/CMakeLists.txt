@@ -18,6 +18,7 @@ if(TEMPLATE_HOUDINI)
         message(FATAL_ERROR "The native bridge runtime requires arm64-v8a")
     endif()
     target_compile_definitions(template_native PRIVATE TEMPLATE_HOUDINI=1)
+    target_sources(template_native PRIVATE native_utils.cpp il2cpp_runtime.cpp guest_hook.cpp guest_observer.cpp)
 else()
     find_package(shadowhook REQUIRED CONFIG)
     target_sources(template_native PRIVATE

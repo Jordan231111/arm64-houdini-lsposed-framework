@@ -3,6 +3,10 @@
 Host configuration, download and analysis tools for authorized Android testing.
 Device fixtures and the read-only Frida agent stay separate from release source sets.
 
+For the default guest backend, use the maintained [Vector/LSPatch and standalone checks](../tests/README.md#guest-hook-and-engine-acceptance).
+The guest runtime itself does not need Frida. Engine-specific starters and their installation
+instructions are [optional examples](../examples/README.md), outside the shipped Android sources.
+
 [Documentation map](../docs/README.md) · [Build verification](../docs/VALIDATION.md)
 
 ## ARM64 debug locations

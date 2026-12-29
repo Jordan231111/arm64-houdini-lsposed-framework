@@ -29,7 +29,7 @@ public final class GuestChecks extends Activity {
         String state;
         do {
             state = (String) records.invoke(null);
-            if (state.contains(marker)) return state;
+            if (state.contains(marker) && !state.contains("settings pending")) return state;
             SystemClock.sleep(20);
         } while (SystemClock.elapsedRealtime() < end);
         throw new AssertionError("Expected " + marker + " in " + state);
@@ -86,8 +86,46 @@ public final class GuestChecks extends Activity {
                 if (!(boolean) bridge.getMethod("updateSettings").invoke(null))
                     throw new AssertionError("Settings refresh failed");
                 status = awaitStatus(records, "late_image: active");
+                Class<?> utils = Class.forName("com.template.lsposed.NativeUtils");
+                Method symbol = utils.getMethod("resolveSymbol", String.class, String.class);
+                long data = (long) symbol.invoke(null, "libguest_late.so", "template_fixture_value");
+                long code = (long) symbol.invoke(null, "libguest_late.so", "template_fixture_add");
+                long absent = (long) symbol.invoke(null, "libguest_late.so", "missing_export");
+                Method read = utils.getMethod("readMemory", long.class, int.class);
+                Method write = utils.getMethod("writeMemory", long.class, byte[].class);
+                if (data == 0 || code == 0 || absent != 0) throw new AssertionError("Guest export lookup failed");
+                byte[] beforeData = (byte[]) read.invoke(null, data, 4);
+                byte[] beforeCode = (byte[]) read.invoke(null, code, 4);
+                if (beforeData == null || beforeData[0] != 7 || beforeCode == null)
+                    throw new AssertionError("Guest read failed");
+                long textSlot = (long) symbol.invoke(null, "libguest_late.so", "template_fixture_text_pointer");
+                byte[] pointer = (byte[]) read.invoke(null, textSlot, 8);
+                long textAddress = 0;
+                for (int i=0;i<8;i++) textAddress |= ((long)pointer[i] & 255) << (i*8);
+                long[] references = (long[]) utils.getMethod("findStringXRefs", String.class, long.class, int.class)
+                        .invoke(null, "libguest_late.so", textAddress, 10);
+                if (references.length == 0) throw new AssertionError("Guest string cross-reference scan failed");
+                try {
+                    if (!(boolean) write.invoke(null, data, new byte[]{19, 0, 0, 0}) ||
+                            ((byte[]) read.invoke(null, data, 4))[0] != 19)
+                        throw new AssertionError("Guest data write failed");
+                    long match = (long) utils.getMethod("patternScan", long.class, long.class, String.class)
+                            .invoke(null, data, 4L, "13 00 00 00");
+                    if (match != data) throw new AssertionError("Guest scan failed");
+                    if ((boolean) write.invoke(null, code, beforeCode))
+                        throw new AssertionError("Raw guest code write was accepted");
+                    if (!java.util.Arrays.equals(beforeCode, (byte[])read.invoke(null, code, 4)))
+                        throw new AssertionError("Rejected code write changed instructions");
+                } finally {
+                    if (!(boolean) write.invoke(null, data, beforeData))
+                        throw new AssertionError("Guest data restoration failed");
+                }
+            }
+            if (getIntent().getBooleanExtra("observer", false)) {
+                status = awaitStatus(records, "waiting for guest library");
             }
             JSONObject row = new JSONObject().put("code", result).put("installUs", elapsed / 1000)
+                    .put("guestHelpersVerified", getIntent().getBooleanExtra("late", false))
                     .put("vmArch", System.getProperty("os.arch")).put("bits", Process.is64Bit() ? 64 : 32)
                     .put("status", status).put("before", before).put("pid", Process.myPid());
             Log.i("GuestChecks", token + " " + row);

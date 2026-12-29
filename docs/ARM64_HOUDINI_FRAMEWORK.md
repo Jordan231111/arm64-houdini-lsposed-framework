@@ -1,136 +1,139 @@
-# Running ARM64 JNI under Android Native Bridge
+# ARM64 guest runtime and hooks
 
-[Documentation map](README.md) · [Compatibility matrix](COMPATIBILITY.md) · [Device checks](../tests/README.md#arm64-guest)
+[Compatibility](COMPATIBILITY.md) · [Optional adapters](../examples/README.md) · [Device checks](../tests/README.md)
 
-The guest variant lets Android load the module’s ARM64 shared library in the app’s class loader.
-The same APK can run on a compatible ARM64 device. A successful JNI call establishes the ABI of
-the code that ran. Identifying the translation engine requires separate evidence.
+Android loads one ARM64 JNI library in the app's class loader. The default library now includes
+native inspection helpers, the shared feature runtime, a guest inline-hook backend and an
+optional IL2CPP readiness observer. Application bindings remain outside the shipped source set.
 
-## Choose a build
+## Build selection
 
-| Build | Gradle property | Native payload and startup |
+| Mode | Property | Payload |
 | --- | --- | --- |
-| ARM64 guest | Default or `-Ptemplate.houdini=true` | One `arm64-v8a` library. Settings, feature groups, readiness and diagnostics. No ShadowHook runtime dependency. |
-| Direct ARM | `-Ptemplate.houdini=false` | Upstream ARM32 and ARM64 backend with ShadowHook, NativeUtils, library observer and optional IL2CPP observer. |
-| Java only | `-Ptemplate.javaOnly=true` | No packaged native libraries. This switch takes precedence. |
+| ARM64 guest | Default / `-Ptemplate.houdini=true` | One ARM64 library, no runtime ShadowHook dependency. |
+| Direct ARM | `-Ptemplate.houdini=false` | Original ShadowHook backend, ARM32 and ARM64. |
+| Java-only | `-Ptemplate.javaOnly=true` | No native payload; takes precedence. |
 
-Use the [configuration tool](../tools/README.md#configure-a-module) before building. It updates
-the package, JNI class name, scope and library name together. All builds use the template’s
-[signing profile](../SIGNING.md), API 102 entry and process filters.
+The existing configuration, signing, scope, menu and settings workflow is retained. Guest and
+Java-only builds keep ShadowHook on the Java compile classpath only. Kotlin remains disabled
+because the project is Java/C++; re-enable it if introducing Kotlin source.
 
-The startup setting is `TemplateConfig.ENABLE_NATIVE_RUNTIME` in both native builds. It replaces
-the old ARM64 flag and the template’s backend-specific `ENABLE_NATIVE_SHADOWHOOK` constant.
-The direct backend keeps its own debug and recording flags. Java-only and guest builds use
-ShadowHook only on the Java compile classpath so all modes can share the bridge source.
-The module uses Java and C++. Gradle disables built-in Kotlin to exclude its unused standard
-library from embedded APKs. Remove `enableKotlin = false` if you add Kotlin source files.
+## Startup and settings
 
-## Why the selection is explicit
+`ModuleEntry` and `Bootstrap` retain the universal-template handoff. `NativeBridge` makes one
+synchronized `System.loadLibrary` attempt, registers JNI methods, publishes settings by revision
+and starts the feature runtime. Reading status does not load native code. Correct a failed load
+and restart the process before retrying. A successful installation code does not mean a feature
+is ready; inspect its individual status.
 
-[Android’s native loader](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r7/libnativeloader/)
-selects the namespace associated with the calling class loader. The [native bridge](https://android.googlesource.com/platform/art/+/refs/heads/main/libnativebridge/README.md)
-can use a separate guest linker. An emulator may advertise several ABIs and report `aarch64` to
-an app. In a controlled MuMu 15 comparison this happened while the direct backend failed with
-error 12 during linker initialization. Retrying it on the basis of the VM architecture would
-repeat an unsupported operation.
+`-10` is disabled/Java-only, `-12` is library-load failure, `-13` is Java/JNI installation failure,
+`-14` is scope rejection, `-20` is observer startup failure, `-21` is a native startup exception,
+and `-22` is rejected settings. An enabled guest IL2CPP observer is now supported rather than
+unconditionally rejected. An absent engine leaves its observer waiting asynchronously.
 
-The guest build omits the dependency at link and package time. It leaves the original direct
-backend available for compatible devices. No translator binaries, private system interfaces,
-runtime downloads or alternative search paths are needed.
+## Guest image and memory helpers
 
-## Startup and ownership
+The existing `NativeUtils` Java facade and C++ `native_utils` interface work in guest builds.
+Program headers describe guest executable segments even when host `/proc/self/maps` describes
+them as NX. Actual reads still require readable live mappings. Keep the owning image/objects
+alive; neither API provides crash isolation from a racing unmap.
 
-1. [ModuleEntry](../app/src/main/java/com/template/lsposed/ModuleEntry.java) checks the process and
-   package before the application handoff. [Bootstrap](../app/src/main/java/com/template/lsposed/Bootstrap.java)
-   initializes persisted settings and schedules native startup independently of the Activity.
-2. [NativeBridge](../app/src/main/java/com/template/lsposed/NativeBridge.java) checks the package
-   against the context. One synchronized load attempt uses `System.loadLibrary`. After failure,
-   status remains available and the module can continue in Java. Correct the deployment and
-   restart the process to retry. Reading status never loads a library.
-3. [JNI registration](../app/src/main/cpp/template_native.cpp) binds the configured class using
-   `JNI_OnLoad`. The guest build requires AArch64 and 64-bit pointers. The first settings snapshot
-   precedes feature startup. Repeated installs skip unchanged revisions. A forced refresh remains
-   available for explicit readiness events.
-4. [The feature runtime](../app/src/main/cpp/feature_runtime.cpp) starts a worker only for a
-   nonempty feature plan. It serializes callbacks and publishes settings by generation. A retired
-   runtime rejects restart. Keep process-scoped libraries resident. Activity replacement only
-   changes UI ownership. Hot reload stays disabled.
+The guest export resolver reads bounded ELF dynamic tables under the guest linker's program
+header iterator. It matches the requested image and defined dynamic export without following
+dependencies, forcing a library load or relying on private linker data. This matters because a
+module's class-loader namespace can see an image in the iterator while `dlopen(..., RTLD_NOLOAD)`
+cannot open it. `guest::Session` pins where possible and otherwise requires an explicit borrowed
+engine lifetime. It adapts the existing IL2CPP core without introducing hardcoded layouts.
 
-**Status** distinguishes an unavailable library from a started runtime with no adapters.
-`-10` means native startup is disabled, `-12` indicates a load failure, `-13` reports a Java or JNI
-exception during installation and `-14` rejects mismatched scope. Guest startup rejects an enabled
-direct-only IL2CPP observer with `-20`. A native exception during startup returns `-21` and
-rejected settings return `-22`. A zero result accepts startup.
-Each group reports its own readiness.
+Read, scan and data-write limits remain bounded. `writeMemory` rejects guest ELF code and host
+executable mappings. Raw data writes are not an atomic patching operation; a protection-restore
+failure can occur after copying. The string-reference scanner recognizes both ADRP+ADD/LDR and
+the linker's relaxed ADR form. A scan hit is evidence for investigation, not an automatic hook target.
 
-## Libraries that arrive later
+## Hooks and ownership
 
-The old global library list, poll loop and 45-second deadline are gone. Register each independent
-capability in [module_features.cpp](../app/src/main/cpp/module_features.cpp). A group can return
-`features::Result::wait` and remain inactive until the owning component reports readiness.
+Use [guest_hook.h](../app/src/main/cpp/guest_hook.h) for a verified AAPCS64 function entry. The
+caller supplies the expected live first instruction and a replacement with the exact ABI.
+The engine checks guest code mappings, owns one target at a time and publishes an original
+trampoline before replacing the entry with one aligned four-byte branch.
 
-[guest::library_presence](../app/src/main/cpp/arm64_guest.h) queries loaded guest images through
-[Bionic’s public program header iterator](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/link.h).
-It compares a complete basename or path and distinguishes absent, present and ambiguous. It never
-loads an image, retains pointers or searches host mappings. A snapshot cannot establish lifetime,
-object readiness or a safe calling convention.
+The module owns 512 file-backed 128-byte code islands. If an island is reachable, only that
+unused slot is populated and its page permissions restored. This avoids treating Houdini's
+host-side PROT_NONE reservations as free space. Otherwise, non-destructive memfd allocation
+attempts use `MAP_FIXED_NOREPLACE` or ordinary hints; returned addresses are checked. There is
+no `MAP_FIXED` overwrite or blind alias patching. Unreachable/exhausted space fails explicitly.
 
-After a successful load in code you own, use `module_features::runtime().refresh()` in C++ or
-`NativeBridge.updateSettings()` in Java. Use the latter off the UI thread. The
-[late-load test](../tests/device/guest_late.cpp) checks the initial waiting state, then the
-[test host](../tests/device/GuestChecks.java) loads its second library and requests a fresh evaluation.
-An independently loaded library needs an explicit owner event or another settings change.
-There is no automatic guest notification for arbitrary loads or unloads.
+The relocator handles the documented entry forms and uses a direct branch back, preserving
+registers that an absolute scratch-register jump would corrupt. Unsupported forms fail before
+the target is modified. It never widens a patch to 16 bytes to make a short-function hook fit.
+This is function interception, not arbitrary basic-block instrumentation or shared proxy chaining.
+
+`remove` compares the installed branch and restores the original word. It leaves trampoline
+storage intact for existing calls. Invoke `release_quiescent` only after the owner has proved
+that no proxy or saved original can execute. Keep both images resident. Do not hot-unload a
+module containing active callbacks. If a result reports failure, inspect its `active` field:
+permission restoration can fail after the instruction was changed.
+
+Code updates temporarily add write permission while preserving the original execute bit.
+On a mapping already marked executable this permits a brief W+X interval; clang's analyzer
+reports it. The operation requires a platform that permits this change and restores the old
+permissions afterward. A hardened platform can reject it. This backend does not disable those
+platform controls or claim a universally W^X-only patch mechanism.
+
+Ordinary option changes should use feature gates and atomic settings rather than reinstalling
+hooks. The optional examples show both physical restoration and process-lifetime gated proxies.
+
+## Library and engine readiness
+
+`guest::LibraryWatch` is one-shot discovery with a 200 ms wait interval. It does not intercept
+private loader callbacks, pin every namespace or detect arbitrary unloads. The owner validates
+the library and execution context, then signals `runtime().refresh()`. The original explicit
+`guest::library_presence` snapshot/refresh path remains available.
+
+Enable `TemplateConfig.ENABLE_IL2CPP_RUNTIME` for the optional guest IL2CPP observer. It resolves
+public exports, hooks a completed managed invocation as readiness evidence, verifies core
+metadata on a guest-created worker and retires the runtime before the shutdown original is
+called. The readiness hook is removed after success. The observer is process-scoped; arbitrary
+engine unload/reload and shutdown races are not claimed as validated.
+
+Managed work must use an attached guest worker or the engine's validated owning thread.
+Direct host Frida-thread calls were not a reliable substitute on this image. The production
+module and the Vector/LSPatch acceptance fixtures do not depend on Frida.
+
+Unreal needs a separately reviewed SDK/object-lifetime adapter. A mapped engine library is not
+proof that its UObject model is ready. See the deliberately unavailable defaults in the
+[Unreal starter](../examples/unreal/bindings.h).
 
 ## Debug a startup location
 
-The debug variant records a single guest PC at a source-controlled ARM64 instruction and brackets
-the module startup callback with an [Android trace section](https://developer.android.com/ndk/reference/group/tracing)
-named `ARM64 module startup`. The location is relative to the module image base. The artifact
-checker requires a zero-based first load segment. Release builds omit both diagnostics.
-
-1. In the debug module open **Status** and record **Startup guest PC**. Retain the exact installed
-   module APK and unstripped library for this build. Android documents the
-   [unstripped library directories](https://developer.android.com/ndk/guides/ndk-stack).
-2. Set `PC` to that hex value, `SYMBOLS` to the matching unstripped library, and `LLVM_BIN` to the
-   NDK toolchain binary directory. Run from the repository root.
+The debug build records one owned guest PC and brackets startup with an Android trace section
+named `ARM64 module startup`. Release omits these diagnostics. Retain the exact APK and its
+unstripped library. With `PC`, `SYMBOLS` and `LLVM_BIN` set to those matching inputs, run:
 
 ```sh
 python3 tools/guest_pc.py --apk app/build/outputs/apk/debug/app-debug.apk \
   --symbols "$SYMBOLS" --guest-pc "$PC" --addr2line "$LLVM_BIN/llvm-addr2line"
 ```
 
-The [resolver](../tools/guest_pc.py) selects the configured library from the APK descriptor. It
-compares GNU build IDs and instruction bytes, requires a word-aligned location fully inside one
-executable file-backed segment, then asks LLVM for source frames. Missing symbols, stale images,
-ambiguous segments and invalid PCs fail. Build identity links the supplied files. It is the
-operator’s responsibility to tie the recorded PC to the correct installed build.
-
-### Existing host and guest pairs
-
-For [issue 1](https://github.com/Jordan231111/arm64-houdini-lsposed-framework/issues/1), a host PC
-can only be looked up when an independent recording already relates that exact host instruction
-to a guest instruction. Use `--host-pc "$HOST_PC" --map "$MAP"` in place of `--guest-pc "$PC"`.
-Each input file represents one process and translation lifetime for one module. The JSON below
-is synthetic and illustrates the field types.
+The offline resolver checks GNU build identity, executable file-backed bounds, alignment and
+instruction bytes before symbolization. A recorded host PC requires independently supplied,
+exact host/guest pairs for one translation lifetime:
 
 ```json
-{
-  "buildId": "00112233445566778899aabbccddeeff00112233",
-  "pairs": [["0x1001", "0x2080"], ["0x1005", "0x2080"]]
-}
+{"buildId":"00112233445566778899aabbccddeeff00112233","pairs":[["0x1001","0x2080"]]}
 ```
 
-The first value is the recorded host PC and the second is the guest ELF virtual address.
-There is no interpolation. Conflicting results for one host PC are rejected. A reused address
-from another lifetime of the same build cannot be distinguished automatically. Never combine
-captures. The marker and trace section provide source and timing evidence only. They cannot
-locate a JIT cache, generate these pairs, set breakpoints, or attribute a memory access.
+Use `--host-pc "$HOST_PC" --map "$MAP"` instead of `--guest-pc`. There is no interpolation,
+automatic JIT discovery, breakpoint/watchpoint management or live data-access attribution.
+A startup marker, trace timestamp or shared file offset cannot supply the missing correspondence.
 
 ## Provenance
 
-This adaptation starts at [the universal template](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928)
-with Nyxane’s [license](../LICENSE). The [original project](https://github.com/Jordan231111/arm64-houdini-lsposed-framework/tree/3acf3b39283193ca94fa0186534703475d0f6aa4)
-provided the ARM64 requirement and baseline. The guest integration and diagnostics are new.
-No code from the tracing project linked in issue 1 was imported. Both upstream repositories carry
-CC BY-NC-ND 4.0 notices. Confirm redistribution rights before publishing a modified build.
+The integration preserves the [universal-template baseline](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928),
+its attribution and [license](../LICENSE). The original ARM64 project's hook engine was tested
+as a separate baseline; the shipped backend has explicit one-word relocation, ownership and
+removal rules. No external tracing engine is bundled. The public Android
+[native loader](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r7/libnativeloader/),
+[JNI guidance](https://developer.android.com/ndk/guides/jni-tips),
+[ABI guide](https://developer.android.com/ndk/guides/abis) and
+[dynamic loader reference](https://developer.android.com/ndk/reference/group/libdl) inform the boundaries.

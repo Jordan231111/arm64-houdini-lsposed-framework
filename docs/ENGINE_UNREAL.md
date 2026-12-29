@@ -4,6 +4,11 @@
 
 **UE4** means Unreal Engine 4. **UE5** means Unreal Engine 5. An Android app can contain both Android views and a game rendered by Unreal. The template's floating menu lives on the Android side. An individual app supplies the connection between a setting and its behavior.
 
+For the guest backend, use the [optional Unreal starter](../examples/unreal/module_features.cpp)
+with reviewed bindings. Its defaults wait rather than guess an object layout. The
+[engine-family acceptance matrix](COMPATIBILITY.md#acceptance-by-engine-family) distinguishes
+native primitives exercised inside a real Unreal app from untested UObject/gameplay integration.
+
 ## Start with the APK
 
 1. Record the app version, the base and available splits in an [app record](APP_RECORD.md). Leave unknowns explicit.

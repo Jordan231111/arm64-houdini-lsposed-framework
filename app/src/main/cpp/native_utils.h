@@ -52,8 +52,8 @@ struct ModuleInfo {
 ModuleInfo find_module_info(const char *library_name);
 
 /**
- * Resolve an exported symbol from an already-loaded ELF through ShadowHook's namespace-aware
- * symbol API. No target library is loaded or unloaded. The caller retains the mapping lifetime.
+ * Resolve an exported symbol from an already-loaded ELF through ShadowHook (direct ARM) or
+ * checked guest ELF dynamic tables (Houdini). The caller retains the mapping lifetime.
  * `module_base` is ModuleInfo::base, not the first APK mapping or a file offset.
  */
 uintptr_t resolve_export(uintptr_t module_base, const char *symbol_name);
@@ -68,7 +68,7 @@ uintptr_t resolve_export(uintptr_t module_base, const char *symbol_name);
 uintptr_t find_ptr_in_range(uintptr_t start, uintptr_t end, uintptr_t value);
 
 /**
- * ARM64 ADRP+ADD and ADRP+LDR cross-reference scanner.
+ * ARM64 ADR, ADRP+ADD and ADRP+LDR cross-reference scanner.
  * Scans .text for instruction pairs that compute the address of target_va.
  * Handles both ADRP+ADD (direct address) and ADRP+LDR (load from address).
  * Returns a vector of ADRP instruction addresses.

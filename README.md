@@ -2,6 +2,11 @@
 
 Build an API 102 Android module with a floating settings menu for an app you own or have permission to test. The default build runs ARM64 JNI through Android’s native loader. This lets a guest start on a compatible x86_64 emulator even when the template’s direct ARM backend cannot initialize.
 
+The guest backend provides native inspection/data helpers, checked four-byte hooks with
+call-original and restoration, and an optional IL2CPP readiness adapter. The shipped module
+has no app-specific features. Start with an [optional native, IL2CPP or Unreal adapter](examples/README.md)
+and check the operation-level limits before treating a runtime load as a working feature.
+
 [Native bridge design](docs/ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility and limits](docs/COMPATIBILITY.md) · [Guest PC diagnostics](docs/ARM64_HOUDINI_FRAMEWORK.md#debug-a-startup-location)
 
 [First module](#build-your-first-module) · [Add a setting](#add-a-setting) · [Unreal Engine](docs/ENGINE_UNREAL.md) · [All guides](docs/README.md)

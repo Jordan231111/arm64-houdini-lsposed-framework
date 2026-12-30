@@ -20,7 +20,11 @@ from guest_pc import address, build_id
 
 BRIDGE_ID = '9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177'
 TCB_ID = '577b00d0c922cf9287934dc6a346ae4001dd922e'
-INTERPRETER_SITES = {0x1102bf: ('read','4d8b36'),0x132134: ('write','4d8937')}
+INTERPRETER_SITES = {
+    0x10f30d: ('read','410fb64500',1), 0x131132: ('write','458837',1),
+    0x10f88f: ('read','450fb736',2), 0x13171e: ('write','66458937',2),
+    0x10fecf: ('read','458b36',4), 0x131d3e: ('write','458937',4),
+    0x1102bf: ('read','4d8b36',8), 0x132134: ('write','4d8937',8)}
 
 
 def elf_identity(data):
@@ -67,6 +71,12 @@ def mapped(maps, pc, size, permission):
     raise ValueError('Observed instruction is outside the required live mapping')
 
 
+def validate_provider(info):
+    if (not isinstance(info,dict) or info.get('schema')!=1 or info.get('eventSchema')!=2 or
+            info.get('cleanupVersion')!=2 or info.get('maxWatchBytes')!=32):
+        raise ValueError('Provider lacks the required cleanup protocol; rebuild with the current integration patch')
+
+
 def validated_pair(event, image, base):
     if event.get('schema') != 2 or event.get('verified') is not True or event.get('resolution') not in (3,7):
         raise ValueError('Provider did not establish an ordered JIT memory-access pair')
@@ -83,11 +93,11 @@ def validated_pair(event, image, base):
     if event['resolution']==7:
         site=address(event['interpreterSite'])
         instruction=int.from_bytes(guest_bytes,'little')
-        ordinary=(instruction&0xff800000)==0xf9000000 or (instruction&0xff200000)==0xf8000000 or (instruction&0xff200c00)==0xf8200800
+        ordinary=(instruction&0x3f800000)==0x39000000 or (instruction&0x3f200000)==0x38000000 or (instruction&0x3f200c00)==0x38200800
         direction='read' if instruction&0x400000 else 'write'
-        if (event.get('inJit') is not False or event.get('hostKind')!=2 or event.get('size')!=8 or
+        if (event.get('inJit') is not False or event.get('hostKind')!=2 or event.get('size')!=(1<<(instruction>>30)) or
                 not ordinary or (instruction>>22)&3>1 or direction!=event.get('direction') or
-                INTERPRETER_SITES.get(site)!=(event.get('direction'),event['hostBytes']) or
+                INTERPRETER_SITES.get(site)!=(event.get('direction'),event['hostBytes'],event.get('size')) or
                 host!=address(event['interpreterBase'])+site or address(event['snapshotPc'])!=guest+4):
             raise ValueError('Interpreter evidence does not match the pinned helper profile')
         return host,relative
@@ -172,6 +182,11 @@ def main():
         root('mkdir',remote)
         adb('push',a.tracer,remote+'/htrace')
         root('chmod','755',remote+'/htrace')
+        try:
+            record['providerInfo']=json.loads(root(remote+'/htrace','--integration-info'))
+        except (ValueError,subprocess.SubprocessError) as error:
+            raise ValueError('Provider lacks the required cleanup protocol; rebuild with the current integration patch') from error
+        validate_provider(record['providerInfo'])
         def read_memory(pc,size):
             root('rm','-f',remote+'/memory')
             root(remote+'/htrace','dump',a.pid,hex(pc),size,remote+'/memory')
@@ -193,7 +208,7 @@ def main():
         raw=(result.stdout+result.stderr).decode(errors='replace')
         (work/'trace.log').write_text(raw)
         record['tracerExitCode']=result.returncode
-        cleanup=f'[cleanup] tid={a.tid} debug_restored=1 detached=1'
+        cleanup=f'[cleanup] tid={a.tid} debug_restored=1 detached=1 waited_stop=1 pending_hw=0'
         if result.returncode or cleanup not in raw:
             raise ValueError('Tracer did not confirm debug-register restoration and detach')
         record['cleanupConfirmed']=True
@@ -207,6 +222,8 @@ def main():
             raise ValueError('Thread is still traced or stopped')
         after=cat(f'/proc/{a.pid}/maps').decode()
         (work/'maps-after.txt').write_text(after)
+        if not re.match(r'^[0-9a-f]+-[0-9a-f]+\s',after):
+            raise ValueError('Target mappings became unavailable after collection')
         for line in raw.splitlines():
             if not line.startswith('HTRACE_JSON '):
                 continue
@@ -248,6 +265,9 @@ def main():
             if pair['kind']!='jit': continue # Interpreter helper PCs serve many guest instructions.
             by_host.setdefault(pair['hostPc'],set()).add(pair['guestElfPc'])
         record['ambiguousHostPcs']={host:sorted(values) for host,values in by_host.items() if len(values)>1}
+        if (process_start(cat(f'/proc/{a.pid}/stat').decode())!=record['processStart'] or
+                process_start(cat(f'/proc/{a.pid}/task/{a.tid}/stat').decode())!=record['threadStart']):
+            raise ValueError('Target identity changed during post-capture verification')
         record['usable']=bool(record['accepted'])
         unique_pairs=[[host,next(iter(values))] for host,values in by_host.items() if len(values)==1]
         if unique_pairs:

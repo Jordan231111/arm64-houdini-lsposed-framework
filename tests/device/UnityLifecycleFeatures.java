@@ -26,6 +26,9 @@ public final class ModuleFeatures {
     private static WeakReference<Activity> activity=new WeakReference<>(null);
     private static String lastCommand="";
     private static boolean started,activityHooked;
+    private static boolean resumed;
+    private static long requestGeneration;
+    private static long resumeWitness;
     private ModuleFeatures() {}
     public static void register() {}
     public static synchronized void onPackageLoaded(XposedModule module,XposedModule.PackageLoadedParam param) {
@@ -36,14 +39,20 @@ public final class ModuleFeatures {
             method.setAccessible(true);
             framework.hook(method).intercept(chain->{
                 Object result=chain.proceed();
-                activity=new WeakReference<>((Activity)chain.getThisObject());
+                Activity owner=(Activity)chain.getThisObject();
+                try { player(owner); } catch(Exception notPlayer) { return result; }
+                activity=new WeakReference<>(owner);
+                resumed=true;
                 event("activity-resumed");
+                new Handler(Looper.getMainLooper()).post(ModuleFeatures::queueResumeWitness);
                 return result;
             });
             Method pause=Activity.class.getDeclaredMethod("onPause");
             pause.setAccessible(true);
             framework.hook(pause).intercept(chain->{
-                Object result=chain.proceed(); event("activity-paused"); return result;
+                Object result=chain.proceed();
+                if(chain.getThisObject()==activity.get()) { resumed=false; event("activity-paused"); }
+                return result;
             });
             activityHooked=true;
         } catch(ReflectiveOperationException error) { throw new IllegalStateException(error); }
@@ -65,6 +74,19 @@ public final class ModuleFeatures {
             }
         }
         throw new IllegalStateException("No UnityPlayer in the current Activity");
+    }
+    private static void queueResumeWitness() {
+        if(!resumed||resumeWitness==0||resumeWitness!=requestGeneration) return;
+        Activity owner=activity.get();
+        if(owner==null) return;
+        final long generation=resumeWitness;
+        resumeWitness=0;
+        try {
+            Object value=player(owner);
+            Runnable witness=()->event("engine-queue-resumed:"+generation);
+            try { value.getClass().getMethod("invokeOnMainThread",Runnable.class).invoke(value,witness); }
+            catch(NoSuchMethodException missing) { event("engine-queue-witness-unavailable"); }
+        } catch(Exception error) { event("java-error:"+error); }
     }
     public static synchronized void onApplicationReady(Context context) {
         if(started) return;
@@ -91,10 +113,18 @@ public final class ModuleFeatures {
                     framework.hook(method).intercept(chain->{
                         Object result=chain.proceed();
                         if(callback.equals("onUnityPlayerUnloaded")) {
-                            // A standalone Unity activity has no native host to
-                            // navigate back to. Give it the real pause/focus cycle
-                            // used by the documented Unity-as-a-Library host.
-                            ((Activity)chain.getThisObject()).moveTaskToBack(true);
+                            Activity owner=(Activity)chain.getThisObject();
+                            final long generation=requestGeneration;
+                            // Some Unity activities already move their task back.
+                            // A second asynchronous request can arrive after resume
+                            // and immediately pause the new epoch. Only supply a
+                            // fallback if the original callback did not pause it.
+                            new Handler(Looper.getMainLooper()).postDelayed(()->{
+                                if(requestGeneration==generation&&activity.get()==owner&&resumed) {
+                                    event("background-fallback");
+                                    owner.moveTaskToBack(true);
+                                }
+                            },150);
                             event("unloaded");
                         } else event("quitted");
                         return result;
@@ -110,6 +140,7 @@ public final class ModuleFeatures {
                     String command=file.exists()?new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8).trim():"";
                     if(!command.isEmpty()&&!command.equals(lastCommand)) {
                         lastCommand=command;
+                        ++requestGeneration;
                         if(command.startsWith("unload:")) {
                             Activity owner=activity.get();
                             if(owner==null) throw new IllegalStateException("No current Activity");
@@ -117,22 +148,17 @@ public final class ModuleFeatures {
                             event("unload-request:"+value.getClass().getName());
                             value.getClass().getMethod("unload").invoke(value);
                         } else if(command.startsWith("resume:")) {
-                            Intent intent=app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
-                            if(intent==null) throw new IllegalStateException("No launch Activity");
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                            app.startActivity(intent);
-                            Activity owner=activity.get();
-                            if(owner!=null) {
-                                Object value=player(owner);
-                                value.getClass().getMethod("resume").invoke(value);
-                            }
+                            resumeWitness=requestGeneration;
                             event("resume-request");
-                            if(owner!=null) {
-                                Object value=player(owner);
-                                Runnable witness=()->event("engine-queue-resumed");
-                                try { value.getClass().getMethod("invokeOnMainThread",Runnable.class).invoke(value,witness); }
-                                catch(NoSuchMethodException missing) { event("engine-queue-witness-unavailable"); }
-                            }
+                            Files.write(new File(app.getFilesDir(),MARKER+".foreground").toPath(),
+                                command.getBytes(StandardCharsets.UTF_8));
+                            // The device driver models the external host/user
+                            // bringing this task forward. Repeated background
+                            // startActivity calls are not a reliable lifecycle
+                            // handoff on recent Android versions.
+                            // The Activity's actual onStart/onResume sequence owns
+                            // the player transition. Never race it with a manual
+                            // resume on the old/background Activity.
                         }
                     }
                 } catch(Exception error) { event("java-error:"+error); }

@@ -2,36 +2,54 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 index f6026d7..c435fa3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -29,3 +29,3 @@ add_library(un3_core STATIC
+@@ -27,13 +27,13 @@ add_library(un3_core STATIC
+     src/jitgate.cpp
+     src/xbp.cpp
      src/hcap.cpp
 -    src/util.cpp
 +    src/cmds.cpp
      src/selftest.cpp
-@@ -35,3 +35,3 @@ target_include_directories(un3_core PUBLIC
+ )
+ 
+ target_include_directories(un3_core PUBLIC
      ${CMAKE_CURRENT_SOURCE_DIR}/include
 -    ${CMAKE_CURRENT_SOURCE_DIR}/include/htrace
 +    ${CMAKE_CURRENT_SOURCE_DIR}/include/un3
      ${CMAKE_CURRENT_SOURCE_DIR}/src
-@@ -72,3 +72,3 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ds.c")
+     ${CMAKE_CURRENT_SOURCE_DIR}/capstone/include
+ )
+@@ -70,5 +70,5 @@ endif()
+ # Struct layout verification test
+ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ds.c")
      add_executable(test_ds tests/test_ds.c)
 -    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/htrace)
 +    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/un3)
  endif()
 diff --git a/include/un3/houdini.hpp b/include/un3/houdini.hpp
-index 19ff36a..cb9ae55 100644
+index 19ff36a..60a62a8 100644
 --- a/include/un3/houdini.hpp
 +++ b/include/un3/houdini.hpp
-@@ -24,3 +24,4 @@ enum class PcResolution {
+@@ -22,7 +22,8 @@ enum class PcResolution {
+     JitVerified,  // emparejado 1:1 con los accesos reales del bloque JIT (confirmado)
+     JitFaultMatch,// instruccion ARM unica que cubre el acceso x86 culpable
      InterpFaultMatch, // instruccion ARM unica cubre el acceso host del interprete
 -    Fallback      // se reporto la cabecera del bloque sin certeza
 +    Fallback,     // se reporto la cabecera del bloque sin certeza
 +    InterpVerified
  };
-@@ -38,2 +39,3 @@ struct JitMemOp {
+ 
+ // Un acceso a memoria ejecutado por el codigo x86_64 emitido por el JIT.
+@@ -36,6 +37,7 @@ struct JitMemOp {
+     uint64_t ea     = 0;      // direccion efectiva con el estado real de registros
+     int64_t  disp   = 0;      // desplazamiento que el JIT copio del operando invitado
      int  base_reg   = -1;     // registro base x86
 +    int  index_reg  = -1;
  };
-@@ -204,2 +206,7 @@ struct Arm64HitInfo {
+ 
+ const char* pc_resolution_name(PcResolution r);
+@@ -202,6 +204,11 @@ struct Arm64HitInfo {
+     int jit_hit_count = 0;             // cuantos accesos del bloque tocan esa direccion
+     std::string jit_note;              // resultado de la verificacion 1:1
      std::vector<JitMemOp> jit_ops;     // todos los operandos de memoria del chunk
 +    uint64_t marker_segment_start{},marker_segment_end{};
 +    uint64_t record_address{},record_guest_entry{},record_host_entry{};
@@ -39,7 +57,11 @@ index 19ff36a..cb9ae55 100644
 +    std::vector<std::pair<uint64_t,uint64_t>> immutable_pointers;
 +    uint64_t interpreter_base{},interpreter_site{};
  };
-@@ -310,2 +317,15 @@ public:
+ 
+ // La instruccion x86_64 que provoco el watchpoint de datos.
+@@ -308,6 +315,20 @@ public:
+     // scan_basic_block(..., resolve=false). Si la correspondencia no cuadra en
+     // todos los accesos a la direccion, NO resuelve y lo explica en jit_note.
      void pair_jit_with_guest(Arm64HitInfo& hit) const;
 +    bool recover_lazy_link(const user_regs_struct& regs,const Arm64State& saved,
 +                           const Arm64HitInfo& hit,uint64_t& link);
@@ -51,99 +73,153 @@ index 19ff36a..cb9ae55 100644
 +    bool slice_to_pc_marker(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit);
 +    bool translation_record(uint64_t host_entry,Arm64HitInfo& hit) const;
 +    bool scan_static_block(uint64_t guest_entry,Arm64HitInfo& hit) const;
-+    bool interpreted_integer64(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit);
++    bool interpreted_integer(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit,
++                             uint64_t watched,uint64_t watched_size);
 +    static bool instruction_boundary_bytes(csh decoder,const uint8_t* code,size_t size,
 +                                           uint64_t entry,uint64_t resume,uint64_t& address);
+ 
+     static std::string format_hit(const Arm64HitInfo& hit, uint64_t watched_addr, bool is_write);
  
 diff --git a/include/un3/wtrace.hpp b/include/un3/wtrace.hpp
 index eedad32..cbb9432 100644
 --- a/include/un3/wtrace.hpp
 +++ b/include/un3/wtrace.hpp
-@@ -41,2 +41,4 @@
+@@ -39,6 +39,8 @@
+ // Opciones:
+ //   htrace wtrace <pid> <addr> <len> [max_hits] [opciones]
  struct WTraceOptions {
 +    pid_t only_tid = 0;        // explicit thread scope for bounded collection
 +    int seconds = 15;
      uint64_t base = 0;          // inicio de la seccion vigilada
+     uint64_t len = 8;           // longitud de la seccion
+     int max_hits = 0;           // parar tras N escrituras (0 = hasta Ctrl+C)
 diff --git a/src/cmds.cpp b/src/cmds.cpp
 index 172246f..fcfaebb 100644
 --- a/src/cmds.cpp
 +++ b/src/cmds.cpp
-@@ -1,3 +1,3 @@
+@@ -1,5 +1,5 @@
 -#include "htrace/util.hpp"
 -#include "htrace/maps.hpp"
 +#include "un3/cmds.hpp"
 +#include "un3/maps.hpp"
  
+ #include <capstone/capstone.h>
+ 
 diff --git a/src/houdini.cpp b/src/houdini.cpp
-index 9e62027..5851d34 100644
+index 9e62027..1628455 100644
 --- a/src/houdini.cpp
 +++ b/src/houdini.cpp
-@@ -7,2 +7,4 @@
+@@ -5,6 +5,8 @@
+ #include <cstring>
+ #include <algorithm>
  #include <set>
 +#include <map>
 +#include <deque>
  
-@@ -33,2 +35,3 @@ const char* pc_resolution_name(PcResolution r) {
+ // ============================================================================
+ // Utilidades de bajo nivel
+@@ -31,6 +33,7 @@ const char* pc_resolution_name(PcResolution r) {
+         case PcResolution::InterpFaultMatch: return "INTERP-FAULT-MATCH (instruccion ARM unica cubre el acceso host)";
+         case PcResolution::BlockScan:   return "BLOCK-SCAN (PC anclado a cabecera de bloque basico)";
          case PcResolution::Fallback:    return "FALLBACK (cabecera de bloque, sin certeza)";
 +        case PcResolution::InterpVerified: return "INTERPRETER-VERIFIED (profiled memory helper and predecessor PC)";
          default:                        return "NONE";
-@@ -189,2 +192,45 @@ bool HoudiniInspector::read_guest_state(const user_regs_struct& regs, Arm64State
+     }
+ }
+@@ -187,6 +190,72 @@ bool HoudiniInspector::read_guest_state(const user_regs_struct& regs, Arm64State
+     return try_read_context(context_addr, out_state);
+ }
  
-+bool HoudiniInspector::interpreted_integer64(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit) {
++bool HoudiniInspector::interpreted_integer(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit,
++                                         uint64_t watched,uint64_t watched_size) {
 +    if(hit.in_jit||hit.host_kind!=MemKind::HoudiniLib||saved.pc<4) return false;
 +    const auto* module=maps_.module_at(regs.rip);
 +    if(!module||module->path().find("/libhoudini.so")==std::string::npos) return false;
 +    const auto relative=regs.rip-module->load_bias();
-+    const bool write=relative==0x132137;
-+    if(!write&&relative!=0x1102c2) return false;
-+    const uint64_t site=write?0x132134:0x1102bf;
-+    const uint8_t expected_read[]{0x4d,0x8b,0x36},expected_write[]{0x4d,0x89,0x37};
-+    uint8_t native[3]{};
-+    if(!maps_.read_bytes(module->load_bias()+site,native,3)||std::memcmp(native,write?expected_write:expected_read,3)) return false;
++    struct Site { uint64_t address; uint8_t length,width; bool write; uint8_t context; uint8_t bytes[5]; };
++    // Pinned little-endian integer helpers. context: 13=R13, 15=R15,
++    // 0=RAX, which these store helpers just loaded from their TLS state+8.
++    static constexpr Site sites[]{
++        {0x10f30d,5,1,false,15,{0x41,0x0f,0xb6,0x45,0x00}},
++        {0x131132,3,1,true,13,{0x45,0x88,0x37}},
++        {0x10f88f,4,2,false,13,{0x45,0x0f,0xb7,0x36}},
++        {0x13171e,4,2,true,0,{0x66,0x45,0x89,0x37}},
++        {0x10fecf,3,4,false,13,{0x45,0x8b,0x36}},
++        {0x131d3e,3,4,true,0,{0x45,0x89,0x37}},
++        {0x1102bf,3,8,false,13,{0x4d,0x8b,0x36}},
++        {0x132134,3,8,true,13,{0x4d,0x89,0x37}}
++    };
++    const Site* profile=nullptr;
++    for(const auto& item:sites) if(item.address+item.length==relative) profile=&item;
++    if(!profile) return false;
++    const bool write=profile->write; const auto site=profile->address;
++    uint8_t native[5]{};
++    if(!maps_.read_bytes(module->load_bias()+site,native,profile->length)||
++       std::memcmp(native,profile->bytes,profile->length)) return false;
++    const uint64_t context_address=profile->context==15?regs.r15:profile->context==13?regs.r13:regs.rax;
 +    Arm64State context;
-+    if(!try_read_context(regs.r13,context)||context.pc!=saved.pc||std::memcmp(context.x,saved.x,sizeof(saved.x))) return false;
++    if(!try_read_context(context_address,context)||context.pc!=saved.pc||context.sp!=saved.sp||
++       std::memcmp(context.x,saved.x,sizeof(saved.x))) return false;
 +    const auto guest_pc=saved.pc-4;
++    if((profile->width==1||(write&&profile->width<8))&&regs.rbp!=guest_pc) return false;
 +    if(!maps_.is_arm64_code(guest_pc)) return false;
 +    uint32_t word{};
 +    if(!maps_.read_value(guest_pc,word)) return false;
-+    // Ordinary integer 64-bit loads/stores. Pair, SIMD, atomic and authenticated
++    // Ordinary unsigned integer loads/stores. Pair, SIMD, atomic and authenticated
 +    // operations have different helper/value semantics and are not accepted.
-+    const bool ordinary=(word&0xff800000U)==0xf9000000U||(word&0xff200000U)==0xf8000000U||
-+        (word&0xff200c00U)==0xf8200800U;
-+    if(!ordinary) return false;
++    const bool ordinary=(word&0x3f800000U)==0x39000000U||(word&0x3f200000U)==0x38000000U||
++        (word&0x3f200c00U)==0x38200800U;
++    if(!ordinary||((word>>22)&3U)>1) return false;
 +    auto instruction=saved; instruction.pc=guest_pc;
 +    bool guest_write{}; uint64_t address{}; uint32_t size{}; int base{};
-+    if(!decode_mem_operand(word,instruction,guest_write,address,size,&base)||guest_write!=write||size!=8||
-+       address!=hit.access_addr||hit.access_size!=8) return false;
++    if(!decode_mem_operand(word,instruction,guest_write,address,size,&base)||guest_write!=write||size!=profile->width||
++       !watched_size||address>UINT64_MAX-size||watched>UINT64_MAX-watched_size||
++       address>=watched+watched_size||watched>=address+size) return false;
 +    uint64_t value{};
-+    if(!maps_.read_value(address,value)||value!=regs.r14) return false;
++    const uint64_t mask=size==8?UINT64_MAX:(uint64_t(1)<<(size*8))-1;
++    if(!maps_.read_bytes(address,&value,size)||value!=((!write&&size==1?regs.rax:regs.r14)&mask)) return false;
++    if(!write&&size==1&&address!=regs.r13) return false;
 +    if(write) {
 +        const unsigned source=word&31;
-+        if(address!=regs.r15||value!=(source==31?0:saved.x[source])) return false;
++        if(address!=regs.r15||value!=((source==31?0:saved.x[source])&mask)) return false;
 +    }
 +    hit.resolved=true; hit.resolution=PcResolution::InterpVerified;
 +    hit.exact_pc=guest_pc; std::memcpy(hit.exact_bytes,&word,4); hit.exact_is_write=write;
-+    hit.exact_base_reg=base; hit.access_size=8;
++    hit.exact_base_reg=base; hit.access_size=size; hit.access_addr=address;
 +    std::string text; disasm_one(word,guest_pc,text,hit.exact_mnemonic,hit.exact_op_str);
 +    hit.exact_location=maps_.resolve_host(guest_pc);
-+    hit.jit_fault_addr=module->load_bias()+site; hit.jit_fault_op.len=3;
++    hit.jit_fault_addr=module->load_bias()+site; hit.jit_fault_op.len=profile->length;
++    hit.jit_fault_op.size_known=true; hit.jit_fault_op.size=size;
++    hit.jit_fault_op.ea=address; hit.jit_fault_op.is_write=write;
 +    hit.interpreter_base=module->load_bias(); hit.interpreter_site=site;
-+    hit.jit_note="Pinned integer64 interpreter helper, matching context, predecessor PC, address and transferred value";
++    hit.jit_note="Pinned integer interpreter helper, matching context, predecessor PC, address, width and transferred value";
 +    return true;
 +}
 +
  // ============================================================================
-@@ -446,2 +492,3 @@ bool HoudiniInspector::decode_mem_operand(uint32_t insn, const Arm64State& st,
+ // Decodificacion del operando de memoria ARM64
+ //
+@@ -444,6 +513,7 @@ bool HoudiniInspector::decode_mem_operand(uint32_t insn, const Arm64State& st,
+ // ============================================================================
+ 
  bool HoudiniInspector::is_terminator(uint32_t insn) {
 +    if ((insn & 0xff000000u) == 0xd4000000u) return true; // exceptions, including SVC/BRK
      // B / BL
-@@ -519,3 +566,4 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+     if ((insn & 0xFC000000u) == 0x14000000u) return true;
+     if ((insn & 0xFC000000u) == 0x94000000u) return true;
+@@ -517,7 +587,8 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+         disasm_one(insn, pc, rec.text, rec.mnemonic, rec.op_str);
+ 
          bool w = false; uint64_t a = 0; uint32_t sz = 0; int breg = -1;
 -        if (decode_mem_operand(insn, state, w, a, sz, &breg)) {
 +        Arm64State at_instruction=state; at_instruction.pc=pc;
 +        if (decode_mem_operand(insn, at_instruction, w, a, sz, &breg)) {
              rec.has_mem = true;
-@@ -589,2 +637,94 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+             rec.is_write = w;
+             rec.mem_addr = a;
+@@ -587,6 +658,98 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+     return true;
+ }
  
 +static int arm_gpr_index(csh decoder,unsigned reg) {
 +    const char* name=cs_reg_name(decoder,reg);
@@ -238,7 +314,11 @@ index 9e62027..5851d34 100644
 +}
 +
  bool HoudiniInspector::scan_guest_window(uint64_t center, const Arm64State& state,
-@@ -713,2 +853,28 @@ static const uint8_t kJitPrologue[6] = {0xC7, 0x85, 0x30, 0x0B, 0x00, 0x00};
+                                           uint64_t watched_addr, uint64_t watched_len,
+                                           Arm64HitInfo& out, bool forward_only) const {
+@@ -711,6 +874,32 @@ bool HoudiniInspector::scan_guest_window(uint64_t center, const Arm64State& stat
+ // instruction, lo que permite localizar la cabecera sin tabla de metadatos.
+ static const uint8_t kJitPrologue[6] = {0xC7, 0x85, 0x30, 0x0B, 0x00, 0x00};
  
 +bool HoudiniInspector::translation_record(uint64_t host_entry,Arm64HitInfo& hit) const {
 +    uint8_t prologue[10]{};
@@ -267,7 +347,11 @@ index 9e62027..5851d34 100644
 +}
 +
  // Valor de un registro x86_64 a partir del enum de Capstone.
-@@ -737,2 +903,201 @@ static bool x86_reg_value(x86_reg r, const user_regs_struct& g, uint64_t& out) {
+ static bool x86_reg_value(x86_reg r, const user_regs_struct& g, uint64_t& out) {
+     switch (r) {
+@@ -735,6 +924,205 @@ static bool x86_reg_value(x86_reg r, const user_regs_struct& g, uint64_t& out) {
+     }
+ }
  
 +static x86_reg whole_gpr(x86_reg reg) {
 +    switch(reg) {
@@ -469,7 +553,11 @@ index 9e62027..5851d34 100644
 +}
 +
  // ¿La instruccion x86 escribe en su operando de memoria?
-@@ -899,2 +1264,27 @@ std::string HoudiniInspector::disasm_x86_bytes(const uint8_t* data, size_t size,
+ // Solo se precisan las formas que el JIT usa para materializar los accesos
+ // del invitado: la familia mov*, donde el destino declara la direccion.
+@@ -897,24 +1285,72 @@ std::string HoudiniInspector::disasm_x86_bytes(const uint8_t* data, size_t size,
+ // que TERMINA exactamente en trap_rip. Las longitudes x86 validas son 1..15 y
+ // solo hay una que decodifique como instruccion completa con un operando de
  // memoria que solape el rango vigilado.
 +bool HoudiniInspector::instruction_boundary_bytes(csh decoder,const uint8_t* code,size_t size,
 +                                                  uint64_t entry,uint64_t resume,uint64_t& address) {
@@ -497,7 +585,9 @@ index 9e62027..5851d34 100644
 +}
 +
  bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_struct& regs,
-@@ -904,15 +1294,38 @@ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_stru
+                                           uint64_t watched, uint64_t watched_len,
+                                           X86FaultInsn& out, std::string* tried) const {
+     out = X86FaultInsn();
      if (cs_x86_ == 0) return false;
 +    if(trap_rip<32768) return false;
      if (watched_len == 0) watched_len = 1;
@@ -541,7 +631,11 @@ index 9e62027..5851d34 100644
 -        size_t n = cs_disasm(cs_x86_, p, len, win_start + (16 - len), 1, &insn);
 +        size_t n = cs_disasm(cs_x86_, p, len, trap_rip-len, 1, &insn);
          if (n == 0 || !insn) continue;
-@@ -967,5 +1380,6 @@ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_stru
+         if (insn->size != len || insn->address + insn->size != trap_rip) {
+             cs_free(insn, n);
+@@ -965,9 +1401,10 @@ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_stru
+                             std::strstr(m, "movsq") || std::strcmp(m, "movsd") == 0);
+         }
          cs_free(insn, n);
 -        return true;
 +        ++matches;
@@ -550,7 +644,11 @@ index 9e62027..5851d34 100644
 +    if(matches!=1) { out=X86FaultInsn{}; return false; }
 +    return true;
  }
-@@ -1082,5 +1496,6 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+ 
+ bool HoudiniInspector::decode_x86_insn_at(uint64_t addr, X86FaultInsn& out) const {
+@@ -1080,9 +1517,10 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+     uint64_t head = 0;
+     for (size_t i = 0; i + sizeof(kJitPrologue) <= kBack; ++i) {
          uint64_t cand = back_base + i;
 -        if (cand & 0xF) continue;                       // solo limites de 16 bytes
          if (cand >= fault_addr) break;                  // ya estamos por encima
@@ -558,46 +656,74 @@ index 9e62027..5851d34 100644
 +        Arm64HitInfo identity;
 +        if(!translation_record(cand,identity)) continue;
          head = cand;
-@@ -1094,2 +1509,3 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+         have_head = true;
+     }
+@@ -1092,6 +1530,7 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+     }
+     hit.jit_block_found = true;
      hit.jit_block_start = head;
 +    if(!translation_record(head,hit)) return false;
  
-@@ -1135,2 +1551,3 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+     // ------------------------------------------------------------------
+     // 3) Recorrer el chunk y enumerar sus accesos a memoria en orden.
+@@ -1133,6 +1572,7 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+                 if (insn->detail->x86.operands[i].type == X86_OP_MEM) {
+                     op.text = x86_full_text(insn);
                      op.base_reg = (int)insn->detail->x86.operands[i].mem.base;
 +                    op.index_reg = (int)insn->detail->x86.operands[i].mem.index;
                      break;
+                 }
+             }
 diff --git a/src/main.cpp b/src/main.cpp
-index 8195fb6..27cd42c 100644
+index 8195fb6..f5f42cb 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -5,3 +5,4 @@
+@@ -3,7 +3,8 @@
+ // CLI entrypoint
+ // ============================================================================
  
 -#include "htrace/htrace.hpp"
 +#include "un3/un3.hpp"
 +#include "un3/selftest.hpp"
  
-@@ -163,2 +164,6 @@ int run_simple_watchpoint(pid_t pid, uint64_t addr, int len_bytes, WatchpointTyp
+ #include <csignal>
+ #include <cstdio>
+@@ -161,6 +162,14 @@ int run_simple_watchpoint(pid_t pid, uint64_t addr, int len_bytes, WatchpointTyp
+ }  // namespace
+ 
  int main(int argc, char** argv) {
++    if(argc==2&&std::string(argv[1])=="--integration-info") {
++        std::cout<<"{\"schema\":1,\"eventSchema\":2,\"cleanupVersion\":2,\"maxWatchBytes\":32,\"integerWidths\":[1,2,4,8]}\n";
++        return 0;
++    }
 +    if(argc<2||(std::string(argv[1])!="wtrace"&&std::string(argv[1])!="dump"&&std::string(argv[1])!="--selftest")) {
-+        std::cerr<<"This integration supports only scoped wtrace, read-only dump, and --selftest.\n";
++        std::cerr<<"This integration supports only scoped wtrace, read-only dump, --selftest and --integration-info.\n";
 +        return 1;
 +    }
      std::setvbuf(stdout, nullptr, _IONBF, 0);
+     std::setvbuf(stderr, nullptr, _IONBF, 0);
+ 
 diff --git a/src/selftest.cpp b/src/selftest.cpp
 index f209abe..192f930 100644
 --- a/src/selftest.cpp
 +++ b/src/selftest.cpp
-@@ -1,3 +1,3 @@
+@@ -1,10 +1,11 @@
 -﻿#include "htrace/selftest.hpp"
 -#include "htrace/houdini.hpp"
 +﻿#include "un3/selftest.hpp"
 +#include "un3/houdini.hpp"
  #include "corpus_cases.h"
-@@ -7,2 +7,3 @@
+ 
+ #include <cstdint>
+ #include <iomanip>
  #include <iostream>
 +#include <vector>
  
-@@ -63,2 +64,36 @@ int run_selftest() {
+ namespace htrace {
+ 
+@@ -61,6 +62,40 @@ int run_selftest() {
+         }
+     }
  
 +    csh decoder{};
 +    if(cs_open(CS_ARCH_X86,CS_MODE_64,&decoder)==CS_ERR_OK) {
@@ -634,50 +760,164 @@ index f209abe..192f930 100644
 +        cs_close(&decoder);
 +    } else { ++fail; }
      std::cout << "[selftest] pass=" << pass << " fail=" << fail << "\n";
+     return fail == 0 ? 0 : 1;
+ }
 diff --git a/src/wtrace.cpp b/src/wtrace.cpp
-index a8cf1cb..cd529fb 100644
+index a8cf1cb..dcd63bb 100644
 --- a/src/wtrace.cpp
 +++ b/src/wtrace.cpp
-@@ -70,2 +70,4 @@
+@@ -68,6 +68,8 @@
+ #include <unistd.h>
+ 
  #include <algorithm>
 +#include <array>
 +#include <chrono>
  #include <cerrno>
-@@ -158,2 +160,3 @@ public:
+ #include <cinttypes>
+ #include <cstdio>
+@@ -79,6 +81,7 @@
+ #include <set>
+ #include <sstream>
+ #include <string>
++#include <tuple>
+ #include <sys/stat.h>
+ #include <vector>
+ 
+@@ -156,6 +159,7 @@ class WTracer {
+ public:
+     WTracer(pid_t pid, const WTraceOptions& o)
          : pid_(pid), opt_(o), maps_(pid), htables_(maps_), insp_(maps_) {}
 +    ~WTracer() { cleanup(); }
  
-@@ -185,2 +188,4 @@ private:
+     int run();
+ 
+@@ -183,6 +187,8 @@ private:
+     bool stop_ = false;
+     bool attached_ = false;
      bool dead_ = false;             // el proceso termino
 +    bool cleanup_ok_ = true;
 +    std::map<pid_t,std::array<long,8>> saved_debug_;
  
-@@ -234,2 +239,3 @@ private:
+     // Autores distintos observados, para el resumen final.
+     struct Author {
+@@ -197,6 +203,7 @@ private:
+         uint64_t unknown = 0;   // accesos de los que no se pudo saber el sentido
+     };
+     std::vector<Author> authors_;
++    std::set<std::tuple<uint64_t,uint64_t,uint64_t,uint64_t,bool>> emitted_this_trap_;
+     uint64_t filtered_ = 0;      // descartados por caer fuera de la seccion pedida
+     uint64_t unknown_dir_ = 0;   // sin instruccion x86 ni ARM: sentido desconocido
+ 
+@@ -207,6 +214,7 @@ private:
+     bool thread_alive(pid_t tid);
+     bool seize(pid_t tid);
+     bool stop_thread(pid_t tid);
++    int pending_hardware_traps(pid_t tid);
+     void resume_thread(pid_t tid);
+     int stop_all();
+     void resume_stopped();
+@@ -232,6 +240,7 @@ private:
+ // aqui porque el hilo que clona esta parado en este punto, de modo que la
+ // operacion no compite con nadie.
  void WTracer::refresh_threads() {
 +    if (opt_.only_tid) return;
      for (pid_t t : list_threads(pid_)) {
-@@ -270,2 +276,6 @@ bool WTracer::setup() {
+         if (live_.count(t)) continue;
+         if (!seize(t)) continue;
+@@ -268,6 +277,10 @@ bool WTracer::setup() {
+         return false;
+     }
      tids_ = list_threads(pid_);
 +    if (opt_.only_tid) {
 +        if (std::find(tids_.begin(), tids_.end(), opt_.only_tid) == tids_.end()) return false;
 +        tids_ = {opt_.only_tid};
 +    }
      if (tids_.empty()) {
-@@ -285,2 +295,3 @@ bool WTracer::setup() {
+         std::fprintf(stderr, "[-] No se pudieron enumerar los hilos de %d\n", pid_);
+         return false;
+@@ -283,6 +296,7 @@ bool WTracer::setup() {
+     // tropiece con un watchpoint deja el proceso muerto.
+     for (pid_t t : tids_) {
          if (!seize(t)) {
 +            if(opt_.only_tid) continue; // No intrusive ATTACH fallback in scoped mode.
              // Sin SEIZE (kernel viejo o politica que lo bloquea) se cae al
-@@ -361,3 +372,3 @@ bool WTracer::thread_alive(pid_t tid) {
+             // metodo clasico. Es peor, pero mejor que no vigilar nada.
+             //
+@@ -308,7 +322,7 @@ bool WTracer::setup() {
+ 
+ void WTracer::banner() const {
+     const uint64_t b = opt_.base, L = opt_.len;
+-    const uint64_t nviews = (L + 7) / 8;
++    const uint64_t nviews = ((b & 7) + L + 7) / 8;
+     std::printf("================================================================================\n");
+     std::printf("wtrace  pid=%d  seccion %s + 0x%" PRIx64 " (%" PRIu64 " B, %" PRIu64 " vista(s))\n",
+                 pid_, hx(b, 16).c_str(), L, L, nviews);
+@@ -359,7 +373,7 @@ bool WTracer::thread_alive(pid_t tid) {
+ // de los hilos nuevos, y se guardan los options para poder reanudar con
+ // PTRACE_LISTEN si hiciera falta.
  bool WTracer::seize(pid_t tid) {
 -    const long opts = PTRACE_O_TRACECLONE;
 +    const long opts = opt_.only_tid ? 0 : PTRACE_O_TRACECLONE;
      if (ptrace(PTRACE_SEIZE, tid, nullptr, (void*)opts) != 0) return false;
-@@ -388,3 +399,3 @@ bool WTracer::stop_thread(pid_t tid) {
+     seized_.insert(tid);
+     return true;
+@@ -378,19 +392,22 @@ bool WTracer::stop_thread(pid_t tid) {
+     int st = 0;
+     for (;;) {
+         const pid_t w = waitpid(tid, &st, __WALL);
++        if(w<0&&errno==EINTR) continue;
+         if (w != tid) return false;
+         if (WIFEXITED(st) || WIFSIGNALED(st)) {
+             live_.erase(tid);
+             return false;
+         }
+         if (!WIFSTOPPED(st)) continue;
++        stopped_.insert(tid);
+         if (WSTOPSIG(st) == SIGTRAP) {
              const long ev = st >> 16;
 -            if (ev == (PTRACE_EVENT_STOP >> 8)) {
 +            if (ev == PTRACE_EVENT_STOP) {
                  return true;   // despertar de PTRACE_INTERRUPT
-@@ -464,2 +475,7 @@ bool WTracer::dispatch_trap(pid_t tid, int st) {
+             }
+             if (ev != 0) {
+                 if (ptrace(PTRACE_CONT, tid, nullptr, nullptr) != 0) return false;
++                stopped_.erase(tid);
+                 if (ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) != 0) return false;
+                 continue;
+             }
+@@ -403,7 +420,20 @@ bool WTracer::stop_thread(pid_t tid) {
+ }
+ 
+ void WTracer::resume_thread(pid_t tid) {
+-    if (thread_alive(tid)) ptrace(PTRACE_CONT, tid, nullptr, nullptr);
++    if(!thread_alive(tid)) return;
++    if(ptrace(PTRACE_CONT, tid, nullptr, nullptr)==0) stopped_.erase(tid);
++    else {cleanup_ok_=false;stop_=true;}
++}
++
++int WTracer::pending_hardware_traps(pid_t tid) {
++    struct Peek { uint64_t offset; uint32_t flags; int32_t count; } args{0,0,32};
++    siginfo_t pending[32]{};
++    const auto count=ptrace(PTRACE_PEEKSIGINFO,tid,&args,pending);
++    if(count<0) return -1;
++    int found{};
++    for(int i=0;i<count;++i)
++        if(pending[i].si_signo==SIGTRAP&&(pending[i].si_code&0xffff)==TRAP_HWBKPT) ++found;
++    return found;
+ }
+ 
+ // Vuelve a colgar el rastro y comprueba que la tanda quedo realmente armada.
+@@ -435,6 +465,7 @@ int WTracer::arm_all() {
+ // gracia: ninguna parada se descarta, ni siquiera la que aparece en plena
+ // rotacion de tanda.
+ bool WTracer::dispatch_trap(pid_t tid, int st) {
++    emitted_this_trap_.clear();
+     const int bits = HardwareWatchpoint::hit_slots(tid);
+     if (bits == 0) {
+         // Evento de ptrace (por ejemplo clone), no un acceso a memoria. Los
+@@ -462,6 +493,11 @@ bool WTracer::dispatch_trap(pid_t tid, int st) {
+     ++total_hits_;
+     if (opt_.max_hits > 0 && total_hits_ >= (uint64_t)opt_.max_hits) stop_ = true;
  
 +    // A data watchpoint traps after the access. Continuing from its resume PC
 +    // needs only DR6 acknowledgement; stepping with disabled slots would miss
@@ -685,18 +925,76 @@ index a8cf1cb..cd529fb 100644
 +    if(opt_.only_tid) { HardwareWatchpoint::clear_status(tid); return true; }
 +
      // Un paso con TODOS los slots que dispararon deshabilitados a la vez evita
-@@ -675,2 +691,3 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     // que el mismo acceso vuelva a disparar. Si el hilo va atrasado respecto al
+     // cursor se rearma aqui, que es el momento seguro (esta parado) y evita
+@@ -477,6 +513,7 @@ bool WTracer::dispatch_trap(pid_t tid, int st) {
+         if (!HardwareWatchpoint::step_over_slots(tid, refired, &again)) break;
+         if (!again) break;
+         // El hilo ha vuelto a parar por un acceso: se registra y se sigue.
++        emitted_this_trap_.clear();
+         user_regs_struct r2{};
+         if (ptrace(PTRACE_GETREGS, tid, nullptr, &r2) >= 0) {
+             auto it2 = armed_.find(tid);
+@@ -577,8 +614,7 @@ int WTracer::stop_all() {
+ 
+ // Reanuda los que se pararon en stop_all().
+ void WTracer::resume_stopped() {
+-    for (pid_t t : stopped_) resume_thread(t);
+-    stopped_.clear();
++    for (pid_t t : std::set<pid_t>(stopped_)) resume_thread(t);
+ }
+ 
+ // Cycle completo de rotacion: parar todo, mover el cursor, rearmar todo, soltar.
+@@ -650,8 +686,8 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     // x86 culpable. Confundir la ventana con el acceso es un error clasico: en
+     // una seccion pequeña casi todo cae dentro, pero en un barrido grande
+     // lleva a autores falsos.
+-    const uint64_t ea  = (have_f && f.has_mem) ? f.ea : v.start;
+-    const uint64_t asz = (have_f && f.size_known && f.size) ? (uint64_t)f.size : v.len;
++    uint64_t ea  = (have_f && f.has_mem) ? f.ea : v.start;
++    uint64_t asz = (have_f && f.size_known && f.size) ? (uint64_t)f.size : v.len;
+ 
+     // --- FILTRADO por la seccion realmente pedida ---------------------------
+     // Las ventanas estan alineadas a 8 B, asi que una puede sobresalir de la
+@@ -663,16 +699,14 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     const bool overlaps_req = (ea < opt_.base + opt_.len) && (ea + asz > opt_.base);
+     const bool window_inside = (v.start >= opt_.base) &&
+                                (v.start + v.len <= opt_.base + opt_.len);
+-    if (ea_known ? !overlaps_req : !window_inside) {
+-        ++filtered_;
+-        return;
+-    }
++    const bool initially_in_range=ea_known?overlaps_req:window_inside;
+ 
+     // --- Lado ARM ----------------------------------------------------------
+     Arm64State gstate{};
+     const bool have_g = insp_.read_guest_state(regs, gstate);
+ 
      Arm64HitInfo hit{};
 +    bool anchored_pair=false;
      hit.host_rip = regs.rip;
-@@ -689,3 +706,5 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     hit.host_location = maps_.resolve_host(regs.rip);
+     hit.host_kind = maps_.kind_of(regs.rip);
+@@ -687,7 +721,15 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+ 
+     // --- ATRIBUCION --------------------------------------------------------
      // Dos caminos, y solo uno de los dos puede dar una respuesta exacta.
 -    if (hit.in_jit) {
-+    if (have_g&&insp_.interpreted_integer64(regs,gstate,hit)) {
++    const bool interpreted=have_g&&insp_.interpreted_integer(regs,gstate,hit,v.start,v.len);
++    // A pinned helper can prove its precise operand even when the hardware
++    // window extends outside the requested range and backward decoding cannot.
++    if(!interpreted&&!initially_in_range) { ++filtered_;return; }
++    if (interpreted) {
 +        // Complete profiled interpreter evidence; do not replace it with a scan candidate.
++        ea=hit.access_addr; asz=hit.access_size;
++        if(ea>=opt_.base+opt_.len||ea+asz<=opt_.base) { ++filtered_; return; }
 +    } else if (hit.in_jit) {
          // TIER-2: el RIP es x86 emitido. Hay que correlacionar con el ARM, y se
-@@ -714,2 +733,76 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+         // le pasa la direccion REAL del acceso: el emparejamiento 1:1 ordena
+         // los accesos del chunk y necesita el que ocurrio, no la ventana.
+@@ -712,6 +754,80 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+         if (insp_.analyze_jit_block(regs, regs.rip, ea, asz, hit)) {
+             insp_.pair_jit_with_guest(hit);
          }
 +        bool marker_segment=false;
 +        if(!hit.resolved&&have_g) {
@@ -773,13 +1071,21 @@ index a8cf1cb..cd529fb 100644
 +        }
 +        anchored_pair=hit.resolved&&hit.resolution==PcResolution::JitVerified;
          // Houdini's CpuContext.pc can name the adjacent block or call site in
-@@ -973,3 +1066,38 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+         // standalone guest code. If the anchored block has no matching access,
+         // inspect a bounded neighborhood and still require the complete JIT
+@@ -971,7 +1087,50 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     }
+     if (dir_known && !is_write && !opt_.reads) return;
  
 -    report_author(regs.rip, hit, dir_known, is_write);
 +    // Stable machine-readable observations; an unresolved candidate is never
 +    // promoted to a verified pair by the consumer.
 +    const bool verified=(anchored_pair&&hit.in_jit && hit.resolved && hit.resolution==PcResolution::JitVerified)||
 +        hit.resolution==PcResolution::InterpVerified;
++    // One instruction can fire two overlapping hardware slots. Suppress only
++    // identical qualified observations from this same kernel stop, never later
++    // executions or conflicting/uncertain candidates.
++    if(verified&&!emitted_this_trap_.emplace(regs.rip,hit.exact_pc,ea,asz,is_write).second) return;
 +    auto reported=hit; reported.resolved=verified;
 +    report_author(regs.rip,reported,dir_known,is_write);
 +    std::ostringstream json;
@@ -789,6 +1095,10 @@ index a8cf1cb..cd529fb 100644
 +        <<",\"inJit\":"<<(hit.in_jit?"true":"false")<<",\"hostKind\":"<<static_cast<int>(hit.host_kind)
 +        <<",\"interpreterBase\":\"0x"<<hx(hit.interpreter_base,16)<<"\",\"interpreterSite\":\"0x"<<hx(hit.interpreter_site,16)<<"\""
 +        <<",\"rbp\":\"0x"<<hx(regs.rbp,16)<<"\",\"r13\":\"0x"<<hx(regs.r13,16)<<"\""
++        <<",\"r12\":\"0x"<<hx(regs.r12,16)<<"\",\"r14\":\"0x"<<hx(regs.r14,16)<<"\",\"r15\":\"0x"<<hx(regs.r15,16)<<"\""
++        <<",\"rdi\":\"0x"<<hx(regs.rdi,16)<<"\",\"rsi\":\"0x"<<hx(regs.rsi,16)<<"\",\"rbx\":\"0x"<<hx(regs.rbx,16)<<"\""
++        <<",\"rax\":\"0x"<<hx(regs.rax,16)<<"\""
++        <<",\"r8\":\"0x"<<hx(regs.r8,16)<<"\",\"r9\":\"0x"<<hx(regs.r9,16)<<"\",\"fsBase\":\"0x"<<hx(regs.fs_base,16)<<"\""
 +        <<",\"markerBegin\":\"0x"<<hx(hit.marker_segment_start,16)<<"\",\"markerEnd\":\"0x"<<hx(hit.marker_segment_end,16)<<"\""
 +        <<",\"recordAddress\":\"0x"<<hx(hit.record_address,16)<<"\",\"recordGuestEntry\":\"0x"<<hx(hit.record_guest_entry,16)
 +        <<"\",\"recordHostEntry\":\"0x"<<hx(hit.record_host_entry,16)<<"\""
@@ -813,7 +1123,11 @@ index a8cf1cb..cd529fb 100644
 +    json<<"]}";
 +    std::cout<<json.str()<<std::endl;
  
-@@ -1005,3 +1133,6 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     if (opt_.quiet) {
+         const char* dir = !dir_known ? "DESCONOCIDO" : (is_write ? "WRITE" : "READ");
+@@ -1003,7 +1162,10 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     if (hit.resolved) {
+         ss << "  AUTOR ARM  : " << hit.exact_location;
          if (!hit.exact_mnemonic.empty()) ss << "   " << hit.exact_mnemonic << " " << hit.exact_op_str;
 -        if (!hit.in_jit && hit.resolution == PcResolution::InterpFaultMatch)
 +        if (hit.resolution == PcResolution::InterpVerified)
@@ -821,7 +1135,11 @@ index a8cf1cb..cd529fb 100644
 +        else if (!verified) ss << "   [CANDIDATE: not exported as a verified mapping]";
 +        else if (!hit.in_jit && hit.resolution == PcResolution::InterpFaultMatch)
              ss << "   [INTERPRETE, acceso host exacto emparejado]";
-@@ -1097,11 +1228,18 @@ void WTracer::cleanup() {
+         else if (!hit.in_jit && hit.resolution == PcResolution::Eager)
+             ss << "   [INTERPRETE, PC directo]";
+@@ -1095,21 +1257,37 @@ void WTracer::cleanup() {
+     }
+     for (pid_t t : tids_) {
          if (!thread_alive(t)) continue;
 -        // Un hilo que quedo parado por una trama de watchpoint solo acepta el
 -        // detach si se le reanuda antes: PTRACE_DETACH sobre un hilo en
@@ -834,8 +1152,9 @@ index a8cf1cb..cd529fb 100644
 -        ptrace(PTRACE_DETACH, t, nullptr, nullptr);
 +        // POKEUSER and DETACH require a ptrace stop. Never resume a thread
 +        // between clearing its debug registers and detaching with signal 0.
-+        user_regs_struct state{};
-+        if (ptrace(PTRACE_GETREGS,t,nullptr,&state)!=0 && !stop_thread(t)) {
++        // GETREGS succeeding does not mean waitpid consumed the pending stop.
++        // Always own a reported stop before restoring state and detaching.
++        if (!stopped_.count(t) && !stop_thread(t)) {
 +            cleanup_ok_=false; std::fprintf(stderr,"[cleanup] could not stop tid=%d\n",t); continue;
 +        }
 +        bool clean=true;
@@ -845,11 +1164,15 @@ index a8cf1cb..cd529fb 100644
 +            clean=HardwareWatchpoint::poke_dr(t,7,saved->second[7])&&clean;
 +            for(int slot:{0,1,2,3,6,7}) clean=HardwareWatchpoint::peek_dr(t,slot)==saved->second[slot]&&clean;
 +        }
++        const auto pending=pending_hardware_traps(t);
 +        const bool detached=ptrace(PTRACE_DETACH,t,nullptr,nullptr)==0;
-+        cleanup_ok_=cleanup_ok_&&clean&&detached;
-+        std::fprintf(stderr,"[cleanup] tid=%d debug_restored=%d detached=%d\n",t,clean,detached);
++        cleanup_ok_=cleanup_ok_&&clean&&detached&&pending==0;
++        std::fprintf(stderr,"[cleanup] tid=%d debug_restored=%d detached=%d waited_stop=1 pending_hw=%d\n",t,clean,detached,pending);
      }
-@@ -1112,2 +1250,9 @@ void WTracer::cleanup() {
+     seized_.clear();
+     stopped_.clear();
+ }
+ 
  int WTracer::run() {
 +    SignalGuard sigs;
 +    g_signalled = 0;
@@ -859,9 +1182,17 @@ index a8cf1cb..cd529fb 100644
 +        return 1;
 +    }
      if (opt_.base == 0) {
-@@ -1173,2 +1318,15 @@ int WTracer::run() {
+         std::fprintf(stderr, "[-] falta la direccion base\n");
+         return 1;
+@@ -1171,6 +1349,23 @@ int WTracer::run() {
+     banner();
+     // SEIZE deja los hilos CORRIENDO, hay que pararlos para escribir sus DR.
      const int nstop0 = stop_all();
 +    for(pid_t tid:stopped_) {
++        if(pending_hardware_traps(tid)!=0) {
++            std::fprintf(stderr,"Refusing unavailable or pending hardware-signal state\n");
++            cleanup(); return 1;
++        }
 +        std::array<long,8> saved{};
 +        bool ok=true;
 +        for(int slot:{0,1,2,3,6,7}) {
@@ -875,26 +1206,71 @@ index a8cf1cb..cd529fb 100644
 +        saved_debug_[tid]=saved;
 +    }
      const int narm0 = arm_all();
-@@ -1183,5 +1341,5 @@ int WTracer::run() {
+     resume_stopped();
+     std::printf("[wtrace] cobertura inicial: %d hilo(s) parado(s), %d armado(s) "
+@@ -1181,14 +1376,16 @@ int WTracer::run() {
+         return 1;
+     }
  
 -    SignalGuard sigs;
 -    g_signalled = 0;
 +    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(opt_.seconds);
      while (!stop_) {
-+        if(std::chrono::steady_clock::now()>=deadline) break;
++        if(std::chrono::steady_clock::now()>=deadline) {
++            std::fprintf(stderr,"[wtrace] deadline reached\n");break;
++        }
          // Ctrl-C o kill del tracer: se sale por el camino normal para poder
-@@ -1238,3 +1396,4 @@ int WTracer::run() {
+         // limpiar los DR. Sin esto, matar el tracer dejaba el proceso objetivo
+         // con los watchpoints puestos y su proximo acceso mataba la app.
+         if (g_signalled) {
+-            std::fprintf(stderr, "\n[wtrace] senal recibida: limpiando watchpoints...\n");
++            std::fprintf(stderr, "\n[wtrace] signal received: restoring watchpoints\n");
+             stop_ = true;
+             break;
+         }
+@@ -1221,6 +1418,7 @@ int WTracer::run() {
+             continue;
+         }
+         if (!WIFSTOPPED(st)) continue;
++        stopped_.insert(got);
+ 
+         const int sig = WSTOPSIG(st);
+         if (sig != SIGTRAP) {
+@@ -1228,7 +1426,8 @@ int WTracer::run() {
+             // entregar: reenviar el SIGSTOP produce un ciclo infinito de
+             // parar/reanudar que cuelga el bucle. Se suprimen con 0.
+             const int pass = (sig == SIGSTOP || sig == SIGTRAP) ? 0 : sig;
+-            ptrace(PTRACE_CONT, got, nullptr, (void*)(uintptr_t)pass);
++            if(ptrace(PTRACE_CONT, got, nullptr, (void*)(uintptr_t)pass)!=0) {cleanup_ok_=false;break;}
++            stopped_.erase(got);
+             continue;
+         }
+ 
+@@ -1236,7 +1435,11 @@ int WTracer::run() {
+         // stop_thread(), de modo que no hay dos caminos que puedan perder un
+         // acceso.
          const bool had_hit = dispatch_trap(got, st);
 -        ptrace(PTRACE_CONT, got, nullptr, nullptr);
++        // At the bound, remain in this already-consumed signal stop. Resuming
++        // even once allows a new hardware trap to race the detach path.
++        if(stop_) { std::fprintf(stderr,"[wtrace] hit limit reached\n");break; }
 +        const auto pass=(!had_hit&&(st>>16)==0)?SIGTRAP:0;
-+        ptrace(PTRACE_CONT, got, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(pass)));
++        if(ptrace(PTRACE_CONT, got, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(pass)))!=0) {cleanup_ok_=false;break;}
          stopped_.erase(got);
-@@ -1255,3 +1414,3 @@ int WTracer::run() {
+         if (!had_hit) continue;
+         if (stop_) break;
+@@ -1253,7 +1456,7 @@ int WTracer::run() {
+     }
+     cleanup();
      print_summary();
 -    return 0;
 +    return cleanup_ok_?0:2;
  }
-@@ -1291,3 +1450,7 @@ int cmd_wtrace(int argc, char** argv) {
+ 
+ int run_wtrace(pid_t pid, const WTraceOptions& opt) {
+@@ -1289,7 +1492,11 @@ int cmd_wtrace(int argc, char** argv) {
+     int positional = 0;
+     for (int i = 5; i < argc; ++i) {
          std::string a = argv[i];
 -        if (a == "--reads") {
 +        if (a == "--tid" && i + 1 < argc) {
@@ -903,3 +1279,5 @@ index a8cf1cb..cd529fb 100644
 +            opt.seconds=std::atoi(argv[++i]);
 +        } else if (a == "--reads") {
              opt.reads = true;
+         } else if (a == "--quiet" || a == "-q") {
+             opt.quiet = true;

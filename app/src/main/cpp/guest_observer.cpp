@@ -116,10 +116,13 @@ void Observer::run() {
         describe("ready (ARM64 guest; managed invocation observed)");
         if (on_ready) { CallbackScope scope; on_ready(session->runtime); }
     } catch (const std::exception& error) {
-        retire();
-        guest::remove(invocation);
-        guest::remove(shutdown);
-        describe(std::string("unavailable: ") + error.what());
+        const bool drained=retire();
+        if(drained) {
+            guest::remove(invocation);
+            guest::remove(shutdown);
+        }
+        describe(std::string("unavailable: ") + error.what() +
+                 (drained?"":"; retirement blocked, shutdown guard retained"));
     }
 }
 }
@@ -158,6 +161,9 @@ void stop_observer() {
     state.changed.notify_all();
     if (state.worker.joinable()) state.worker.join();
     const bool drained=state.retire();
+    // Keep the shutdown guard installed while an admitted caller/root still
+    // owns the VM. A later stop retries the drain and then restores the hooks.
+    if(!drained) return;
     const auto invocation = guest::remove(state.invocation), shutdown = guest::remove(state.shutdown);
     if(drained&&invocation&&shutdown) {
         state.started=false;

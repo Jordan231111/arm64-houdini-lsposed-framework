@@ -9,42 +9,50 @@ from pathlib import Path
 from live_jit import address,mapped,process_start,elf_identity,BRIDGE_ID,TCB_ID,INTERPRETER_SITES
 
 
-def check_record(event,read_memory,tcb_base):
+def record_checks(event,tcb_base):
+    if event.get('verified') is not True: raise ValueError('Unverified event cannot be revalidated')
+    checks=[]
     if event.get('resolution')==7:
         site=address(event['interpreterSite'])
-        if INTERPRETER_SITES.get(site)!=(event.get('direction'),event.get('hostBytes')):
+        if INTERPRETER_SITES.get(site)!=(event.get('direction'),event.get('hostBytes'),event.get('size')):
             raise ValueError('Unknown interpreter profile')
-        for key,bytes_key in [('hostPc','hostBytes'),('guestPc','guestBytes')]:
-            expected=bytes.fromhex(event[bytes_key])
-            if read_memory(address(event[key]),len(expected))!=expected:
-                raise ValueError('Interpreter observation instruction identity changed')
-        return
-    record=address(event['recordAddress'])
-    entry=address(event['recordHostEntry'])
-    identity=bytes.fromhex(event['recordBytes'])
-    if len(identity)!=32 or read_memory(record,32)!=identity:
-        raise ValueError('Translation record changed, was reused, or is unreadable')
-    if struct.unpack_from('<QQ',identity,8)!=(address(event['recordGuestEntry']),entry):
-        raise ValueError('Saved translation record is inconsistent')
-    header=read_memory(entry,10)
-    if header[:6]!=bytes.fromhex('c785300b0000') or tcb_base+struct.unpack_from('<I',header,6)[0]!=record:
-        raise ValueError('Host entry no longer points to the saved translation record')
+    else:
+        if event.get('resolution')!=3: raise ValueError('Expected a verified observation')
+        record=address(event['recordAddress'])
+        entry=address(event['recordHostEntry'])
+        identity=bytes.fromhex(event['recordBytes'])
+        if len(identity)!=32 or not 0<=record-tcb_base<=0xffffffff:
+            raise ValueError('Invalid translation record extent or offset')
+        if struct.unpack_from('<QQ',identity,8)!=(address(event['recordGuestEntry']),entry):
+            raise ValueError('Saved translation record is inconsistent')
+        checks.extend([('B',record,identity),('X',entry,bytes.fromhex('c785300b0000')+struct.pack('<I',record-tcb_base))])
     for key,bytes_key in [('hostPc','hostBytes'),('guestPc','guestBytes')]:
         expected=bytes.fromhex(event[bytes_key])
-        if not expected or read_memory(address(event[key]),len(expected))!=expected:
-            raise ValueError(key+' instruction changed or became unreadable')
+        if not expected or (len(expected)>15 if key=='hostPc' else len(expected)!=4):
+            raise ValueError('Unexpected instruction extent')
+        checks.append(('X' if key=='hostPc' else 'B',address(event[key]),expected))
     for location,value in event.get('immutablePointers',[]):
-        if read_memory(address(location),8)!=struct.pack('<Q',address(value)):
-            raise ValueError('Immutable address source changed')
+        checks.append(('R',address(location),struct.pack('<Q',address(value))))
+    return checks
+
+
+def check_record(event,read_memory,tcb_base):
+    for _,location,expected in record_checks(event,tcb_base):
+        if read_memory(location,len(expected))!=expected:
+            raise ValueError('Captured translation record, code or immutable source changed')
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device',required=True)
     parser.add_argument('--capture',type=Path,required=True)
-    parser.add_argument('--tracer',type=Path,required=True)
+    provider=parser.add_mutually_exclusive_group(required=True)
+    provider.add_argument('--tracer',type=Path)
+    provider.add_argument('--snapshot-helper',type=Path,
+                          help='Bounded process-wide stop/compare/resume with an independent resume watchdog')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
+    if args.output.exists(): parser.error('Output already exists; preserve earlier evidence')
     if args.capture.stat().st_size>8*1024*1024: parser.error('Capture exceeds 8 MiB')
     saved=json.loads(args.capture.read_text())
     if saved.get('schema')!=2 or not saved.get('usable') or saved.get('device')!=args.device:
@@ -78,7 +86,9 @@ def main():
             if len(bases)!=1: raise ValueError('Ambiguous translator image base')
             if name=='libtcb.so': tcb_base=bases.pop()
             else: bridge_base=bases.pop()
-        root('mkdir',remote); adb('push',args.tracer,remote+'/htrace'); root('chmod','755',remote+'/htrace')
+        root('mkdir',remote)
+        if args.tracer:
+            adb('push',args.tracer,remote+'/htrace'); root('chmod','755',remote+'/htrace')
         def read_memory(location,size):
             if not 1<=size<=128: raise ValueError('Unexpected memory-check extent')
             mapped(maps,location,size,'r')
@@ -88,9 +98,11 @@ def main():
             if len(data)!=size: raise ValueError('Incomplete memory check')
             return data
         note=bytes.fromhex(saved['guestNoteBytes'])
-        if read_memory(address(saved['guestNoteAddress']),len(note))!=note:
+        if not 1<=len(note)<=128: raise ValueError('Invalid loaded guest note extent')
+        if args.tracer and read_memory(address(saved['guestNoteAddress']),len(note))!=note:
             raise ValueError('Loaded guest ELF identity changed')
         seen=set()
+        comparisons=[('B',address(saved['guestNoteAddress']),note)]
         for accepted in saved['accepted']:
             event=saved['events'][accepted['event']]
             if event.get('resolution')==7 and address(event['interpreterBase'])!=bridge_base:
@@ -98,15 +110,38 @@ def main():
             key=(event['hostPc'],event['guestPc'],event['recordAddress'],event['recordBytes'],event['hostBytes'])
             if key in seen: continue
             mapped(maps,address(event['hostPc']),len(bytes.fromhex(event['hostBytes'])),'x')
-            check_record(event,read_memory,tcb_base)
+            if args.tracer: check_record(event,read_memory,tcb_base)
+            else: comparisons.extend(record_checks(event,tcb_base))
             seen.add(key)
+        if not seen: raise ValueError('No verified observations in this capture')
+        if args.snapshot_helper:
+            args.output.parent.mkdir(parents=True,exist_ok=True)
+            manifest=args.output.with_suffix('.manifest.txt')
+            rows=[f'T {tid} {saved["threadStart"]}']
+            unique={}
+            for kind,location,expected in comparisons:
+                key=(kind,location)
+                if key in unique and unique[key]!=expected: raise ValueError('Conflicting byte identities in capture')
+                unique[key]=expected
+            rows.extend(f'{kind} {location:x} {expected.hex()}' for (kind,location),expected in unique.items())
+            with manifest.open('x') as output: output.write('\n'.join(rows)+'\n')
+            adb('push',args.snapshot_helper,remote+'/verify_snapshot'); root('chmod','755',remote+'/verify_snapshot')
+            adb('push',manifest,remote+'/manifest')
+            command=shlex.join([remote+'/verify_snapshot',str(pid),str(saved['processStart']),remote+'/manifest'])
+            response=adb('shell','su','-c',shlex.quote(command),check=False)
+            args.output.with_suffix('.helper.log').write_bytes(response.stderr)
+            checkpoint=json.loads(response.stdout)
+            report.update(checkpoint=checkpoint,
+                          scope='Byte/permission identity during a bounded all-thread stop; target resumed before return, no continuing lease')
+            if response.returncode or not checkpoint.get('valid') or not checkpoint.get('resumed'):
+                raise ValueError(checkpoint.get('error') or 'Checkpoint failed')
         if process_start(cat(f'/proc/{pid}/stat').decode())!=saved['processStart']:
             raise ValueError('Process changed during identity checks')
         report.update(valid=True,uniquePairsChecked=len(seen))
     except (OSError,ValueError,KeyError,IndexError,subprocess.SubprocessError) as error:
         report['error']=str(error)
     finally:
-        for command in [('rm','-f',remote+'/bytes',remote+'/htrace'),('rmdir',remote)]:
+        for command in [('rm','-f',remote+'/bytes',remote+'/htrace',remote+'/verify_snapshot',remote+'/manifest'),('rmdir',remote)]:
             adb('exec-out','su','-c',shlex.join(command),check=False)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open('x') as output: output.write(json.dumps(report,indent=2)+'\n')

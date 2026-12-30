@@ -65,7 +65,7 @@ void run() {
     try {
         start_epoch();
         unsigned epochs{},unloads{};
-        bool active_scope_blocked=false,owned_roots_drained=false;
+        bool active_scope_blocked=false,owned_roots_drained=false,shutdown_guard_retained=false;
         std::vector<std::uint64_t> generations;
         std::vector<Check> old;
         std::uintptr_t initial_base{};
@@ -87,12 +87,15 @@ void run() {
             // elapsed time alone, establish completion of the repeated lifecycle.
             if(cycle>=3) std::this_thread::sleep_for(std::chrono::seconds(5));
             if(cycle==1) {
+                const auto shutdown=native_utils::resolve_export(image.base,"il2cpp_shutdown");
+                require(shutdown!=0,"Shutdown entry unavailable");
+                std::uint32_t guarded{}; std::memcpy(&guarded,reinterpret_cast<void*>(shutdown),4);
                 std::atomic<bool> entered{},release{};
                 std::thread active([&] {
                     auto scope=vm->attach();
                     auto root=vm->string("held-during-retirement");
                     entered.store(bool(scope)&&bool(root));
-                    while(!release.load()) std::this_thread::yield();
+                    while(!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 });
                 try {
                     until([&]{return entered.load();},"Active managed scope did not enter");
@@ -101,6 +104,13 @@ void run() {
                     require(!blocked&&state.draining&&state.active_calls>0&&state.owned_roots>=2&&!state.accepting,
                             "Retirement did not retain the active scope and its roots");
                     active_scope_blocked=true;
+                    il2cpp::stop_observer(); // Must time out while this scope owns the live VM.
+                    std::uint32_t retained{}; std::memcpy(&retained,reinterpret_cast<void*>(shutdown),4);
+                    require(retained==guarded&&il2cpp::observer_status().find("retirement blocked:")==0,
+                            "Blocked stop removed the engine shutdown guard");
+                    std::string error;
+                    require(!il2cpp::start_observer("libil2cpp.so",error),"Blocked stop admitted a new observer epoch");
+                    shutdown_guard_retained=true;
                     release.store(true); active.join();
                 } catch(...) { release.store(true); active.join(); throw; }
             }
@@ -108,7 +118,8 @@ void run() {
             require(!il2cpp::observed_runtime()&&!vm->ready(),"Stop left a published runtime");
             require(!check.root.get(),"Retired root remained callable");
             const auto drained=vm->lifetime_status();
-            require(!drained.active_calls&&!drained.owned_roots&&!drained.draining,"Retired lifetime retained calls or roots");
+            require(!drained.active_calls&&!drained.owned_roots&&!drained.draining&&drained.quiesced,
+                    "Retired lifetime lacks completed quiescence");
             owned_roots_drained=true;
             old.push_back(std::move(check));
             if(cycle==4) break;
@@ -134,7 +145,8 @@ void run() {
               <<",\"sameEngineImage\":true,\"staleMethodsRejected\":true,\"staleRootsRejected\":true,\"generations\":[";
         for(unsigned i=0;i<generations.size();++i) { if(i) output<<','; output<<generations[i]; }
         output<<"],\"activeScopeBlockedRetirement\":"<<(active_scope_blocked?"true":"false")
-              <<",\"ownedRootsDrained\":"<<(owned_roots_drained?"true":"false")<<"}";
+              <<",\"ownedRootsDrained\":"<<(owned_roots_drained?"true":"false")
+              <<",\"shutdownGuardRetainedOnTimeout\":"<<(shutdown_guard_retained?"true":"false")<<"}";
     } catch(const std::exception& error) {
         il2cpp::stop_observer();
         std::string escaped;

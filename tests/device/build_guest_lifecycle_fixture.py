@@ -9,6 +9,7 @@ def main():
     parser.add_argument('--package',required=True)
     parser.add_argument('--qa-signing',required=True,type=Path)
     parser.add_argument('--output',required=True,type=Path)
+    parser.add_argument('--observer-failure',action='store_true',help='Inject an on-ready callback failure while a real managed scope is active')
     args=parser.parse_args()
     if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+',args.package): parser.error('Invalid target package')
     work=args.output.resolve(); work.mkdir(parents=True,exist_ok=False)
@@ -28,10 +29,12 @@ def main():
         (config.parent/'ModuleFeatures.java').write_text((ROOT/'tests/device/UnityLifecycleFeatures.java').read_text().replace(
             'com.template.lsposed',module_id).replace('__LIFECYCLE_MARKER__',marker))
         cpp=module/'app/src/main/cpp/module_features.cpp'
-        cpp.write_text('#define GUEST_LIFECYCLE_MARKER "'+marker+'"\n'+(ROOT/'tests/device/guest_lifecycle_probe.cpp').read_text())
+        source='guest_observer_failure_probe.cpp' if args.observer_failure else 'guest_lifecycle_probe.cpp'
+        cpp.write_text('#define GUEST_LIFECYCLE_MARKER "'+marker+'"\n'+(ROOT/'tests/device'/source).read_text())
         run(module/('gradlew.bat' if os.name=='nt' else 'gradlew'),':app:assembleRelease')
     apk=module/'app/build/outputs/apk/release/app-release.apk'
-    record={'schema':1,'module_package':module_id,'package':args.package,'marker':marker,
+    record={'schema':1,'kind':'observer-failure' if args.observer_failure else 'retained-lifecycle',
+            'module_package':module_id,'package':args.package,'marker':marker,
             'apk':str(apk),'apkSha256':hashlib.sha256(apk.read_bytes()).hexdigest(),
             'resultFile':f'/data/user/0/{args.package}/files/{marker}.result.json'}
     (work/'fixture.json').write_text(json.dumps(record,indent=2)+'\n')

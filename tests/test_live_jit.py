@@ -4,7 +4,7 @@ import struct
 import unittest
 from test_guest_pc import image
 from elf_utils import ElfImage
-from live_jit import mapped, process_start, validated_pair
+from live_jit import mapped, process_start, validated_pair, validate_provider, INTERPRETER_SITES
 from check_jit_capture import check_record
 
 
@@ -36,6 +36,12 @@ class LiveJitChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mapped(line,pc,size,permission)
 
+    def test_old_or_ambiguous_cleanup_protocol_is_rejected(self):
+        current={'schema':1,'eventSchema':2,'cleanupVersion':2,'maxWatchBytes':32}
+        validate_provider(current)
+        for value in [None,{},dict(current,cleanupVersion=1),dict(current,eventSchema=3),dict(current,maxWatchBytes=64)]:
+            with self.subTest(value=value),self.assertRaises(ValueError):validate_provider(value)
+
     def test_reused_translation_slot_and_changed_code_are_rejected(self):
         event=self.event
         original={0x5000:bytes.fromhex(event['recordBytes']),
@@ -66,6 +72,27 @@ class LiveJitChecks(unittest.TestCase):
             changed=dict(event); changed[key]=value
             with self.subTest(key=key),self.assertRaises(ValueError):
                 validated_pair(changed,elf,0x2000)
+
+    def test_integer_helper_width_and_direction_match_guest_opcode(self):
+        for site,(direction,native,width) in INTERPRETER_SITES.items():
+            word=0x39000009+({1:0,2:1,4:2,8:3}[width]<<30)+(0x400000 if direction=='read' else 0)
+            event={'schema':2,'verified':True,'resolution':7,'inJit':False,'hostKind':2,'size':width,
+                   'hostPc':hex(0x3000000+site),'resumePc':hex(0x3000000+site+len(bytes.fromhex(native))),
+                   'interpreterBase':'0x3000000','interpreterSite':hex(site),'hostBytes':native,
+                   'direction':direction,'guestPc':'0x2080','snapshotPc':'0x2084',
+                   'guestBytes':word.to_bytes(4,'little').hex()}
+            elf=ElfImage(image(instruction=word))
+            with self.subTest(site=hex(site)):
+                self.assertEqual(validated_pair(event,elf,0x2000),(0x3000000+site,0x80))
+                for field,value in [('size',16),('direction','write' if direction=='read' else 'read'),
+                                    ('hostBytes','90'*len(bytes.fromhex(native)))]:
+                    changed=dict(event); changed[field]=value
+                    with self.subTest(field=field),self.assertRaises(ValueError):
+                        validated_pair(changed,elf,0x2000)
+                signed=word|0x800000
+                changed=dict(event); changed['guestBytes']=signed.to_bytes(4,'little').hex()
+                with self.assertRaises(ValueError):
+                    validated_pair(changed,ElfImage(image(instruction=signed)),0x2000)
 
 
 if __name__=='__main__':

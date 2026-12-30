@@ -129,11 +129,19 @@ void Root::reset() {
 }
 
 Result<bool> Runtime::bind(Environment environment) {
+    return bind_impl(environment,false);
+}
+Result<bool> Runtime::rebind_retained(Environment environment) {
+    return bind_impl(environment,true);
+}
+Result<bool> Runtime::bind_impl(Environment environment,bool require_drain) {
     std::lock_guard lock(bind_mutex_);
     std::unique_lock admission(state_->admission_mutex);
     if (state_->active_calls || state_->draining)
         return failure<bool>("Drain the previous lifetime's calls and roots before rebinding");
     auto current = state_->lifecycle.load(std::memory_order_acquire);
+    if(require_drain&&(!current||state_->drained_generation!=current))
+        return failure<bool>("Retained-image rebind requires a successful drain of the current generation");
     if (current & ReadyBit) return failure<bool>("Invalidate the previous runtime before rebinding");
     // Supersede any unconfirmed binding before a resolver can fail or observe shutdown.
     auto binding = next_lifetime(current);
@@ -208,6 +216,7 @@ Result<bool> Runtime::retire_and_drain(std::chrono::milliseconds timeout) {
     }
     state_->deferred.clear(); state_->pending_release.store(false,std::memory_order_release);
     state_->allow_retired_detach.store(false,std::memory_order_release);
+    state_->drained_generation=state_->lifecycle.load(std::memory_order_acquire);
     state_->draining=false;
     return {true,{}};
 }
@@ -216,7 +225,8 @@ LifetimeStatus Runtime::lifetime_status() const {
     std::lock_guard release(state_->release_mutex);
     const auto generation=state_->lifecycle.load(std::memory_order_acquire);
     return {generation,state_->active_calls,state_->owned_handles.size(),
-        bool(generation&ReadyBit)&&!state_->draining,state_->draining};
+        bool(generation&ReadyBit)&&!state_->draining,state_->draining,
+        generation!=0&&state_->drained_generation==generation&&!state_->draining};
 }
 bool Runtime::ready() const { return (state_->lifecycle.load(std::memory_order_acquire) & ReadyBit) != 0; }
 bool Runtime::valid(Class value) const {

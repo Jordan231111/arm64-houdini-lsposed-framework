@@ -106,6 +106,7 @@ struct State {
     std::mutex admission_mutex;
     std::condition_variable calls_drained;
     std::size_t active_calls{};
+    std::uint64_t drained_generation{};
     bool draining{};
     std::atomic<bool> allow_retired_detach{false};
 };
@@ -122,7 +123,7 @@ struct PointerLayout {
 struct LifetimeStatus {
     std::uint64_t generation{};
     std::size_t active_calls{},owned_roots{};
-    bool accepting{},draining{};
+    bool accepting{},draining{},quiesced{};
 };
 
 class ThreadScope {
@@ -196,6 +197,9 @@ public:
     Runtime& operator=(const Runtime&) = delete;
     // Bind resolves exports only. It MUST NOT call metadata APIs as a readiness probe.
     Result<bool> bind(Environment environment);
+    // Same live VM/image only: a completed drain for the current generation is
+    // required atomically with admission to the new API binding.
+    Result<bool> rebind_retained(Environment environment);
     // Called only after an observed successful managed invocation, or by an owned runtime
     // integration that has established initialization. Not inferred from library mapping.
     void confirm_initialized();
@@ -257,6 +261,7 @@ public:
     static Result<bool> unique_hook_targets(const std::vector<Code>& methods);
 
 private:
+    Result<bool> bind_impl(Environment environment,bool require_drain);
     std::shared_ptr<State> state_ = std::make_shared<State>();
     std::mutex bind_mutex_; // Serialize API table writers. Retirement never waits on a resolver.
     std::mutex retire_mutex_;

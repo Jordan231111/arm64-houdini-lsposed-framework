@@ -43,6 +43,14 @@ python tests/device/check_guest_lifecycle.py --device DEVICE_SERIAL \
 
 Only the generated copy's signing pin is changed. The driver cleans its module and uniquely
 named files. An app process restart is a failed in-process lifecycle test, not a successful rebind.
+The driver handles uniquely named foreground requests by bringing the same Activity task forward;
+the fixture does not race that handoff with a manual resume. It observes the original PID/start
+identity for another 30 seconds after the native result (`--observe-seconds`), so a delayed exit
+cannot masquerade as success. Same-named forked helper processes do not count as a restart.
+Add `--observer-failure` to the builder for a separate fault-injection module: its ready callback
+holds a real managed scope/root and throws. It verifies that exception cleanup retains the shutdown
+guard, blocks premature restart, drains on retry and can arm a new binding. The same device driver
+runs it and performs the post-result stability observation.
 
 The RELRO pointer-hook fixture verifies imported-symbol lookup, warmed pointer dispatch,
 call-original, duplicate-owner rejection and restoration:
@@ -58,6 +66,33 @@ After [building the external provider](../docs/ADVANCED_GUEST.md#build-and-repro
 new `--output` directory. It requires every independently named instruction, validates cleanup,
 and removes the owned app. Cold mode gates the first call until attachment and requires all four
 expected events plus the counter result; a missed access cannot pass using a later unrelated read.
+`--mode cold-integer` requires all 16 events at eight named integer load/store locations and final
+counter 15. It exercises 8/16/32/64-bit base-plus-zero addressing on the pinned interpreter.
+`--mode cold-integer-offset` places that region four bytes into an aligned hardware window,
+including an unaligned 64-bit operand spanning two slots. Both modes require each named instruction
+exactly twice, with no lost or duplicated observations.
+
+For the separate quiescent checker, build its ordinary and test-only watchdog variants, then run
+the owned fixture. The fault-injection binary intentionally waits past the watchdog deadline;
+keep it separate from the ordinary helper.
+
+```sh
+python tools/build_snapshot.py --ndk /path/to/ndk --output /new/checkpoint
+python tools/build_snapshot.py --ndk /path/to/ndk --test-hold-ms 2500 --output /new/watchdog-test
+python tests/device/check_snapshot.py --device DEVICE --tracer /path/htrace \
+  --helper /new/checkpoint/verify_snapshot --watchdog-helper /new/watchdog-test/verify_snapshot \
+  --output /new/checkpoint-test
+```
+
+It tests byte mismatches, malformed input, preserving an existing stop, watchdog expiry, verifier
+death, resumed counter progress and stale process identity. The helper accepts Android application
+UIDs only and needs kernel pidfd support. It never writes target memory or ships in the APK.
+
+Stress watchpoint cleanup separately with `tests/device/check_trace_cleanup.py --device DEVICE
+--tracer /path/htrace --output /new/cleanup-test`. It exercises eight hit limits, four deadlines
+and four cancellations on one continuously executing guest, requiring the intended termination
+path, waited stop, restored registers, empty pending hardware-signal queue, unchanged thread
+identity and continued counter progress. The wrapper refuses providers lacking cleanup protocol 2.
 
 The [advanced capability guide](../docs/ADVANCED_GUEST.md) defines separate Unreal, owned-reload
 and JIT acceptance scopes. Reproduce the reload test with a disposable ARM64 host:

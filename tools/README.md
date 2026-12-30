@@ -101,6 +101,12 @@ Schema-2 captures include reciprocal translation records and qualified interpret
 that an old address is executing. Interpreter helper addresses remain contextual events and are
 not exported as static host-PC mappings.
 
+For coherent stopped-process comparisons, build the separate helper with `build_snapshot.py` and
+pass `--snapshot-helper /path/verify_snapshot` instead of `--tracer` to the checker. It refuses an
+existing stop/debugger, bounds the pause, and uses an independent resume watchdog. The target is
+running again when the command returns; this does not grant a continuing mapping lease.
+See [checkpoint contracts and live evidence](../docs/ADVANCED_GUEST.md#quiescent-mapping-checkpoints).
+
 Use the matching Frida client/server/bridge workflow in
 [FRIDA_EMULATOR_QUICKSTART.md](../docs/FRIDA_EMULATOR_QUICKSTART.md). IDA/Hex-Rays is the
 primary native-analysis workflow; JEB Pro is preferred for heavily obfuscated DEX, with JADX

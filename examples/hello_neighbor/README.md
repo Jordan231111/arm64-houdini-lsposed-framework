@@ -41,3 +41,9 @@ ARM64 RVA `0x79f050c`, store at `0x79f0514` and another read at `0x79eec34`. The
 locations, not reusable offsets for another build. Each capture requires the matching ELF,
 fresh process/thread identities and live translation-record checks. Other events remained
 unresolved and were excluded. No tracing dependency is added to this adapter or the default APK.
+
+A later capture of exported `GFrameNumber` (RVA `0xdbb88e4`, 32 bits) accepted 12 events at guest
+RVAs `0xac68188`, `0xac68190` and `0xbe47f74`. The external checkpoint stopped 123 threads,
+compared 11 byte identities in 18.5 ms and resumed successfully. A subsequent `GFrameCounter`
+capture rejected all 16 events under that live translation layout. Keep both outcomes; neither
+the older nor newer capture establishes universal mappings for another execution.

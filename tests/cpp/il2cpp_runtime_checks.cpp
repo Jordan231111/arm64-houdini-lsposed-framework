@@ -78,10 +78,13 @@ int main(int argc, char** argv) {
         check(!runtime.retire_and_drain(std::chrono::milliseconds(1)),"An active scope must prevent teardown");
         check(!runtime.ready()&&!runtime.attach(),"Retirement must close admission");
         check(!runtime.bind(f.environment()),"Cannot overwrite API table underneath an admitted scope");
+        check(!runtime.rebind_retained(f.environment()),"Retained rebind accepted an active caller");
         release.store(true); caller.join();
         check(f.attaches==f.detaches,"Admitted worker must detach while retirement keeps the VM alive");
         require(runtime.retire_and_drain());
-        require(runtime.bind(f.environment())); runtime.confirm_initialized();
+        check(runtime.lifetime_status().quiesced,"Successful retirement did not record quiescence");
+        require(runtime.rebind_retained(f.environment())); runtime.confirm_initialized();
+        check(!runtime.lifetime_status().quiesced,"Drain evidence crossed into a fresh binding");
         check(bool(runtime.find_class("Game","Example","Player")),"Drained runtime did not rebind");
     } else if (test == "drain_roots" || test == "drain_attach_failure") {
         auto one=runtime.retain(f.instance),two=runtime.retain(f.error),deferred=runtime.retain(f.instance);
@@ -94,7 +97,7 @@ int main(int argc, char** argv) {
         f.fail_attach=false;
         require(runtime.retire_and_drain());
         check(f.handles.empty()&&f.freed==3,"Retirement must release outstanding and deferred roots once");
-        require(runtime.bind(f.environment())); runtime.confirm_initialized();
+        require(runtime.rebind_retained(f.environment())); runtime.confirm_initialized();
         check(!one.get()&&!two.get(),"Old roots crossed a drained rebind");
         one.reset(); two.reset(); check(f.freed==3,"Retired root was freed twice");
     } else if (test == "drain_reentrant") {
@@ -252,6 +255,7 @@ int main(int argc, char** argv) {
         auto field = require(runtime.find_field(player, "Count", "System.Int64", false));
         runtime.invalidate(); runtime.confirm_initialized();
         check(!runtime.ready() && !root.get(), "Expired roots and readiness evidence remain invalid");
+        check(!runtime.rebind_retained(f.environment()),"Nonblocking invalidation is not a drain certificate");
         require(runtime.bind(f.environment())); runtime.confirm_initialized();
         check(!runtime.read<std::int64_t>(field, f.instance), "Old field cannot cross a rebind lifetime");
         root.reset(); check(!f.freed, "Do not call a retired runtime to free its old handles");

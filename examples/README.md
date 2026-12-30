@@ -12,6 +12,9 @@ Configure a separate module with `tools/configure-template.py` before copying an
 | [IL2CPP](il2cpp/module_features.cpp) | Exact assembly, namespace, class and static `float()` signature | Enable `ENABLE_IL2CPP_RUNTIME`. The guest observer waits for a completed managed invocation. Metadata resolution and calibrated method pointers remain the universal core's API. |
 | [Unreal](unreal/module_features.cpp) | Matching reviewed SDK, native ABI, object-lifetime and thread rules | Copy [bindings.h](unreal/bindings.h) too. Its defaults deliberately remain unavailable. A `libUE4.so`/`libUnreal.so` match cannot justify guessed `GWorld`, names, object-array or `ProcessEvent` offsets. Signal `runtime().refresh()` only after the owning integration establishes readiness. |
 | [Archero scalar acceptance example](archero_solo/module_features.cpp) | Specifically validated managed bindings for that app | Optional application-specific test of Godmode, damage, defense and visual scale. It is not a universal gameplay adapter or the complete Archero feature set. |
+| [Unreal reflection](unreal/reflection.cpp) | Reviewed layout, exports and game-thread callback | Uses the shared `unreal::Runtime` to validate and invoke a public engine query. No game-specific addresses or classes are supplied. |
+| [Owned native reload](custom_native/reloadable.cpp) | Owner-controlled plugin, exact exported ABI and background-work shutdown | Guarded calls, generation retirement, drained hooks and loader references. Does not manage foreign engine reloads. |
+| [Hello Neighbor acceptance](hello_neighbor/README.md) | Pinned ARM64 2.3.55 build only | Optional runnable menu-to-game-thread reflection roundtrip, restoration, world rebinding and restart-persistence test. |
 
 For the optional Archero example, configure a distinct module ID targeting `com.habby.archero`,
 then run `python examples/archero_solo/apply.py` in that configured copy. This enables the IL2CPP
@@ -27,4 +30,6 @@ another mapping or silently expands a patch over a neighboring function.
 Keep original pointers and both images alive. Removal restores the entry, while trampoline
 storage remains until `guest::release_quiescent` is called after the owner has ensured that no
 proxy/original can execute. Engine reload and arbitrary `dlclose` require a separate lifetime
-integration. See [compatibility](../docs/COMPATIBILITY.md) for actual evidence by engine family.
+integration. Owner-controlled native plugins can use `guest::ReloadableLibrary` instead of raw
+cached function pointers. See [advanced capabilities](../docs/ADVANCED_GUEST.md) and
+[compatibility](../docs/COMPATIBILITY.md) for actual evidence by engine family.

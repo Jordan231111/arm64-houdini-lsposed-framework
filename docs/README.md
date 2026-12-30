@@ -4,6 +4,8 @@
 
 [ARM64 guest runtime](ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility matrix](COMPATIBILITY.md)
 
+[Unreal reflection, owned plugin reload and live JIT observations](ADVANCED_GUEST.md)
+
 [Optional custom-native, IL2CPP and Unreal starters](../examples/README.md)
 
 ## How the template works

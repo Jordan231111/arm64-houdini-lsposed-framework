@@ -4,10 +4,11 @@
 
 **UE4** means Unreal Engine 4. **UE5** means Unreal Engine 5. An Android app can contain both Android views and a game rendered by Unreal. The template's floating menu lives on the Android side. An individual app supplies the connection between a setting and its behavior.
 
-For the guest backend, use the [optional Unreal starter](../examples/unreal/module_features.cpp)
-with reviewed bindings. Its defaults wait rather than guess an object layout. The
-[engine-family acceptance matrix](COMPATIBILITY.md#acceptance-by-engine-family) distinguishes
-native primitives exercised inside a real Unreal app from untested UObject/gameplay integration.
+For the guest backend, use the [native starter](../examples/unreal/module_features.cpp) or
+[checked reflection starter](../examples/unreal/reflection.cpp) with reviewed bindings. The
+[shared Unreal helper](ADVANCED_GUEST.md#unreal-reflection) now has real object/name traversal,
+game-thread invocation and world-transition acceptance on one pinned UE4 application. The
+[matrix](COMPATIBILITY.md#acceptance-by-engine-family) records the tested profile and remaining gaps.
 
 ## Start with the APK
 
@@ -55,4 +56,5 @@ Android's UI thread, the template's native worker and Unreal's game thread have 
 | Disable and re-enable | Restoration completes before replacement work begins. |
 | Change the APK or splits | Record a fresh input set and repeat the checks. |
 
-There is no Unreal runtime bundled with the template. The Unity IL2CPP option is independent of Unreal detection.
+The template provides an integration helper; it does not bundle Epic's engine or a universal
+SDK layout. The Unity IL2CPP option is independent of Unreal detection.

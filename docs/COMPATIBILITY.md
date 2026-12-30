@@ -1,6 +1,6 @@
 # Compatibility, parity and acceptance
 
-[Guest architecture](ARM64_HOUDINI_FRAMEWORK.md) · [Optional starters](../examples/README.md) · [Reproduction](../tests/README.md)
+[Guest architecture](ARM64_HOUDINI_FRAMEWORK.md) · [Advanced capabilities](ADVANCED_GUEST.md) · [Optional starters](../examples/README.md) · [Reproduction](../tests/README.md)
 
 The template remains app-neutral. `app/src/main` contains no application-specific bindings,
 package allowlists beyond the configurable example scope, gameplay functions or address tables.
@@ -38,10 +38,13 @@ means code exists without complete runtime coverage; **Unsupported** is an expli
 | IL2CPP readiness observer | Verified | Observes a completed `il2cpp_runtime_invoke`, attaches a guest worker, verifies core metadata, then removes the readiness hook. No metadata readiness is inferred from a mapped library alone. |
 | IL2CPP shutdown/retirement | Implemented, limited live coverage | Shutdown hook installed; host retirement tests retained. Arbitrary `dlclose`, engine unload/reload, and a real shutdown racing all callbacks remain untested. Guest observer is process-scoped. |
 | Library pinning | Conditional | `RTLD_NOLOAD` pin where namespace visibility permits it; otherwise checked borrowed guest-image access. The adapter must keep the engine resident and retire before teardown. |
+| Owner-controlled native reload | Verified within its ownership contract | `ReloadableLibrary` takes a loader reference; typed calls acquire generation leases. Close rejects new calls, drains, restores owned hooks and releases the image. Fifty live reload/unload cycles and 1,275 stale-call rejections passed. Timeout keeps the image pinned. All calls/background work must follow the owner contract; arbitrary foreign `dlclose` and engine reload are not covered. |
+| Unreal object/name/world inspection | Verified on one reviewed UE4 profile | Shared `unreal::Runtime`; bounded FName/object-array reads, slot/index/serial validation and world epochs. Profile offsets remain consumer supplied. Real `Start` → `Act1_Main` transition and explicit epoch retirement were exercised. UE5 and actual GC-race stress remain untested. |
+| Unreal reflected local invocation | Verified for ObjectProperty/FloatProperty frames on the reviewed build | Checks game thread/GC indicator, receiver ancestry, UFunction, full property contracts, object-argument class ancestry, native scalar widths and virtual ProcessEvent entry. Rejects RPC and nontrivial parameter types. Wrong thread, wrong schema, wrong UObject class, wrong serial and stale handles were live rejected. Other implemented scalar widths need real-engine coverage. |
 | Direct ARM backend | Build coverage retained | ShadowHook, the direct loader observer and ARM32/ARM64 remain selectable with `-Ptemplate.houdini=false`. Earlier MuMu initialization returned ShadowHook error 12. This pass does not claim direct-backend runtime success on this translator. |
 | Configuration, APK checks, signing, LSPatch packaging, offline ELF tools | Retained | QA builds use an isolated certificate and source copy. The repository's production certificate pin is unchanged. |
 | Debug startup PC, symbolization and Android trace marker | Retained and device exercised | Source marker is an owned guest location; matching APK/unstripped ELF and build identity are required. |
-| Automatic host-JIT-PC to guest-PC mapping, breakpoints/watchpoints, instruction/data-access tracing | Unsupported | The offline resolver consumes supplied exact pairs. No live translator map or cache-lifetime tracking is implemented. Issue #1 is not closed by an inline-hook test. |
+| Live host-JIT-PC to guest-PC observations | Partial, live verified on owned instructions | Optional external diagnostic provider and `live_jit.py` capture hardware-watchpoint events from one TID, accept anchored 1:1 memory-access pairs, verify ELF/instruction/process identity and record cleanup. Repeated/cold-process captures passed. Adjacent-access and real Unreal candidates that lacked sufficient evidence were rejected. No global translation map, cache-eviction tracking, interpreter coverage or universal guest breakpoint support; issue #1 remains incomplete. |
 
 ## Acceptance by engine family
 
@@ -51,10 +54,14 @@ These are distinct claims, not interchangeable evidence.
 | --- | --- | --- |
 | Custom native: disposable ARM64 app | 22 native hook checks, short functions, call-original, scalar/pointer relocation, fail-closed cases, concurrency and restoration. | Other calling conventions, arbitrary mid-block interception, floating aggregate ABIs and code-unload races. |
 | Custom native: owned split APK through LSPatch 1.2 build 487 | Ten checks: actual function output follows menu settings; prerequisite removal restores the original; cold restart, Activity replacement, rotation, input and persistence pass. | Other embedded loaders and operating systems. |
+| Custom native: owner-loaded ARM64 plugin | Fifty reload/unload cycles, owned hook/call-original, deterministic active-call timeout, reentrant-close rejection and 1,275 stale-call rejections. | Foreign/raw callers, plugin background threads without owner shutdown and arbitrary engine unloads. |
+| Custom native: Another Eden 3.18.11 (722) | Installed from Google Play; Vector-delivered diagnostic found actual ARM64 `libapp.so` and JNI export, then passed 22 owned-hook checks, 40,000 concurrent proxy calls and 100 restore cycles inside the app. | No game-object model, app-specific gameplay bindings or Another Eden feature parity is claimed. The owned functions are explicitly distinct from game code. |
 | IL2CPP: Archero 8.5.1 (14891), rooted Vector | Optional example binds through metadata, installs guest hooks, changes visual scale 1→2→1 from the menu and restores 2 after a cold restart. Observed outgoing −150→−300 at 2× damage and hero −100→0 with Godmode. | Complete reference feature parity, other chapters/modes, prolonged play, every weapon/target, and a physical ARM device. Defense 2× was enabled and a 50-HP loss observed, but the short periodic sample did not retain that exact incoming-call pair. |
 | IL2CPP: Epic Conquest 2 3.2.3 | Vector-delivered release diagnostic binds real exports, invokes Int32 and string methods, preserves exact Int64, captures a managed exception and calibrates two method-pointer slots. | Game-specific feature behavior is not claimed. |
 | IL2CPP: Neural Cloud 2.0.4 | Same independent managed checks; calibration found four slots. | Game-specific feature behavior is not claimed. |
-| Unreal: Hello Neighbor 2.3.55 (648) | Vector-delivered release identifies the real ARM64 `libUE4.so` and its JNI export, then passes the owned native hook suite inside that application process. | No Unreal gameplay function, UObject traversal, FName pool, object array, GWorld, ProcessEvent, SDK layout, GC or render-thread integration was validated. The Unreal starter deliberately waits for reviewed bindings. |
+| IL2CPP: Slayer Legend 700.1.1 (711) | Vector-delivered diagnostic passed real export binding, Int32/string/Int64 calls, managed exception capture and two-slot calibration. Exact inputs are in the external acceptance identity record. | Game-specific behavior is not claimed. |
+| IL2CPP: AllRelic 1.3.3 (165) | Installed from Google Play. The same managed checks passed independently, with two-slot calibration. | Game-specific behavior is not claimed. |
+| Unreal: Hello Neighbor 2.3.55 (648) | Optional build-pinned adapter delivered through Vector. Actual menu → settings → game-thread job → reflected ProcessEvent changed time dilation 1→0.5→2→1, independently checked through the native getter. Passed in startup and Act 1 worlds, with OFF/ON and cold-restart persistence. Weak-serial, stale-epoch, wrong-thread and wrong-contract rejection passed. | UE5, alternate layouts, owning containers/complex frames, RPC, render-thread work, actual GC/engine-unload races and broad game-feature parity. A real JIT frame-counter capture yielded uncertain candidates, which were excluded from verified pairs. |
 | Mono, Flutter, Godot and other engines | No engine-specific acceptance in this pass. | Generic native primitives do not establish those engines' object models or feature compatibility. |
 
 The current rooted instance reported Vector **2.0 / 3046**; module logging reported framework API
@@ -87,7 +94,8 @@ Native Bridge interface 7. A captured Houdini build ID was
 `9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177`. This identifies the observed image, not every Houdini release.
 
 Physical ARM, other Android releases/bridges, actual 16 KiB execution, ARM32 execution and
-hot reload remain untested or unsupported as described above. A direct Frida-host-to-guest
+arbitrary engine hot reload remain untested or unsupported as described above. Owner-controlled
+plugin reload is separately validated. A direct Frida-host-to-guest
 diagnostic transport crashed in real and disposable apps; it is retained only in the external
 engineering review's experimental files. It is not the supported runtime or acceptance route.
 

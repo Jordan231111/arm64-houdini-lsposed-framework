@@ -1,7 +1,8 @@
 # Regression and device checks
 
 Tests, doubles, QA libraries and captures are outside the Android source sets. Nothing in this
-directory is linked into the release module. No real game features are installed by these tests.
+directory is linked into the release module. Real-application adapters remain explicitly optional
+under `examples/`; the per-engine generic diagnostics invoke framework checks or owned functions.
 
 [Documentation map](../docs/README.md) · [Signing](../SIGNING.md) · [Troubleshooting](../docs/VALIDATION.md#troubleshooting)
 
@@ -28,6 +29,35 @@ python3 tests/device/check_module_apks.py --java-only false
 Builds use the shared identity in [SIGNING.md](../SIGNING.md).
 
 ## ARM64 guest
+
+The [advanced capability guide](../docs/ADVANCED_GUEST.md) defines separate Unreal, owned-reload
+and JIT acceptance scopes. Reproduce the reload test with a disposable ARM64 host:
+
+```sh
+python tests/device/run_guest_probe.py --device DEVICE_SERIAL \
+  --source tests/device/guest_reload_probe.cpp --extra-source app/src/main/cpp/native_utils.cpp \
+  --extra-source app/src/main/cpp/guest_hook.cpp --plugin-source tests/device/reload_target.cpp \
+  --output artifacts/reload.json
+```
+
+For live JIT collection, retain the owned fixture while collecting and uninstall its recorded
+unique package afterward. Use the **fresh** PID, worker TID, counter and guest base from its result:
+
+```sh
+python tests/device/run_guest_probe.py --device DEVICE_SERIAL \
+  --source tests/device/guest_trace_probe.cpp --keep-installed --extract-libraries \
+  --output artifacts/trace.json
+```
+
+The worker runs for 180 seconds. The fixture provides named load/store instructions, including
+an adjacent pair. Capturing an access does not guarantee guest attribution; the latter's lazy
+saved LR produced explicitly rejected candidates on the measured bridge. The wrapper's negative
+checks cover changed instruction bytes, wrong trap PCs, unresolved provider results and missing
+process identities. A historical record is not valid for a later process or cache lifetime.
+
+For actual Unreal reflection use the [optional acceptance adapter](../examples/hello_neighbor/README.md).
+Generic `--family unreal` probes only establish guest-container/owned-hook behavior; their result
+explicitly says `engineObjectAccessTested: false`.
 
 With the SDK, NDK, JDK and [signing profile](../SIGNING.md) configured, select the device explicitly.
 The test builds a renamed module in a temporary directory, assembles a disposable host with the

@@ -1,0 +1,276 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f6026d7..c435fa3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -29,3 +29,3 @@ add_library(un3_core STATIC
+     src/hcap.cpp
+-    src/util.cpp
++    src/cmds.cpp
+     src/selftest.cpp
+@@ -35,3 +35,3 @@ target_include_directories(un3_core PUBLIC
+     ${CMAKE_CURRENT_SOURCE_DIR}/include
+-    ${CMAKE_CURRENT_SOURCE_DIR}/include/htrace
++    ${CMAKE_CURRENT_SOURCE_DIR}/include/un3
+     ${CMAKE_CURRENT_SOURCE_DIR}/src
+@@ -72,3 +72,3 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ds.c")
+     add_executable(test_ds tests/test_ds.c)
+-    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/htrace)
++    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/un3)
+ endif()
+diff --git a/include/un3/wtrace.hpp b/include/un3/wtrace.hpp
+index eedad32..cbb9432 100644
+--- a/include/un3/wtrace.hpp
++++ b/include/un3/wtrace.hpp
+@@ -41,2 +41,4 @@
+ struct WTraceOptions {
++    pid_t only_tid = 0;        // explicit thread scope for bounded collection
++    int seconds = 15;
+     uint64_t base = 0;          // inicio de la seccion vigilada
+diff --git a/src/cmds.cpp b/src/cmds.cpp
+index 172246f..fcfaebb 100644
+--- a/src/cmds.cpp
++++ b/src/cmds.cpp
+@@ -1,3 +1,3 @@
+-#include "htrace/util.hpp"
+-#include "htrace/maps.hpp"
++#include "un3/cmds.hpp"
++#include "un3/maps.hpp"
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 8195fb6..27cd42c 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -5,3 +5,4 @@
+ 
+-#include "htrace/htrace.hpp"
++#include "un3/un3.hpp"
++#include "un3/selftest.hpp"
+ 
+@@ -163,2 +164,6 @@ int run_simple_watchpoint(pid_t pid, uint64_t addr, int len_bytes, WatchpointTyp
+ int main(int argc, char** argv) {
++    if(argc<2||(std::string(argv[1])!="wtrace"&&std::string(argv[1])!="dump"&&std::string(argv[1])!="--selftest")) {
++        std::cerr<<"This integration supports only scoped wtrace, read-only dump, and --selftest.\n";
++        return 1;
++    }
+     std::setvbuf(stdout, nullptr, _IONBF, 0);
+diff --git a/src/selftest.cpp b/src/selftest.cpp
+index f209abe..775bb12 100644
+--- a/src/selftest.cpp
++++ b/src/selftest.cpp
+@@ -1,3 +1,3 @@
+-﻿#include "htrace/selftest.hpp"
+-#include "htrace/houdini.hpp"
++﻿#include "un3/selftest.hpp"
++#include "un3/houdini.hpp"
+ #include "corpus_cases.h"
+diff --git a/src/wtrace.cpp b/src/wtrace.cpp
+index a8cf1cb..284f833 100644
+--- a/src/wtrace.cpp
++++ b/src/wtrace.cpp
+@@ -70,2 +70,4 @@
+ #include <algorithm>
++#include <array>
++#include <chrono>
+ #include <cerrno>
+@@ -158,2 +160,3 @@ public:
+         : pid_(pid), opt_(o), maps_(pid), htables_(maps_), insp_(maps_) {}
++    ~WTracer() { cleanup(); }
+ 
+@@ -185,2 +188,4 @@ private:
+     bool dead_ = false;             // el proceso termino
++    bool cleanup_ok_ = true;
++    std::map<pid_t,std::array<long,8>> saved_debug_;
+ 
+@@ -234,2 +239,3 @@ private:
+ void WTracer::refresh_threads() {
++    if (opt_.only_tid) return;
+     for (pid_t t : list_threads(pid_)) {
+@@ -270,2 +276,6 @@ bool WTracer::setup() {
+     tids_ = list_threads(pid_);
++    if (opt_.only_tid) {
++        if (std::find(tids_.begin(), tids_.end(), opt_.only_tid) == tids_.end()) return false;
++        tids_ = {opt_.only_tid};
++    }
+     if (tids_.empty()) {
+@@ -285,2 +295,3 @@ bool WTracer::setup() {
+         if (!seize(t)) {
++            if(opt_.only_tid) continue; // No intrusive ATTACH fallback in scoped mode.
+             // Sin SEIZE (kernel viejo o politica que lo bloquea) se cae al
+@@ -361,3 +372,3 @@ bool WTracer::thread_alive(pid_t tid) {
+ bool WTracer::seize(pid_t tid) {
+-    const long opts = PTRACE_O_TRACECLONE;
++    const long opts = opt_.only_tid ? 0 : PTRACE_O_TRACECLONE;
+     if (ptrace(PTRACE_SEIZE, tid, nullptr, (void*)opts) != 0) return false;
+@@ -388,3 +399,3 @@ bool WTracer::stop_thread(pid_t tid) {
+             const long ev = st >> 16;
+-            if (ev == (PTRACE_EVENT_STOP >> 8)) {
++            if (ev == PTRACE_EVENT_STOP) {
+                 return true;   // despertar de PTRACE_INTERRUPT
+@@ -464,2 +475,7 @@ bool WTracer::dispatch_trap(pid_t tid, int st) {
+ 
++    // A data watchpoint traps after the access. Continuing from its resume PC
++    // needs only DR6 acknowledgement; stepping with disabled slots would miss
++    // an immediately adjacent load/store and adds an unnecessary stop lifetime.
++    if(opt_.only_tid) { HardwareWatchpoint::clear_status(tid); return true; }
++
+     // Un paso con TODOS los slots que dispararon deshabilitados a la vez evita
+@@ -675,2 +691,3 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     Arm64HitInfo hit{};
++    bool anchored_pair=false;
+     hit.host_rip = regs.rip;
+@@ -714,2 +731,49 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+         }
++        // Local bridge adaptation: this build can retain the direct BL call site
++        // while executing the callee's translated chunk. Follow one verified call
++        // edge only, with matching saved LR and the complete existing 1:1 test.
++        if (!hit.resolved && have_g) {
++            uint32_t call_word = 0;
++            if (maps_.read_bytes(gstate.pc, &call_word, 4) &&
++                (call_word & 0xfc000000U) == 0x94000000U) {
++                int64_t displacement = call_word & 0x03ffffffU;
++                if (displacement & 0x02000000) displacement -= 0x04000000;
++                const uint64_t destination = gstate.pc + displacement * 4;
++                if (maps_.is_arm64_code(destination) && gstate.x[30] == gstate.pc + 4) {
++                    Arm64HitInfo trial = hit;
++                    Arm64State callee = gstate;
++                    callee.pc = destination;
++                    unsigned assigned=0;
++                    // Replay only adjacent MOV argument setup from saved
++                    // callee-saved registers. Reject all other reconstruction.
++                    for (unsigned back=4;back<=32 && gstate.pc>=back;back+=4) {
++                        uint32_t setup=0;
++                        if(!maps_.read_value(gstate.pc-back,setup)) break;
++                        if((setup&0xffe0ffe0U)!=0xaa0003e0U) break;
++                        const unsigned dst=setup&31,src=(setup>>16)&31;
++                        if(dst>7||src<19||src>28) break;
++                        if(!(assigned&(1U<<dst))) callee.x[dst]=gstate.x[src];
++                        assigned|=1U<<dst;
++                    }
++                    insp_.scan_basic_block(destination, callee, ea, false, trial, false);
++                    insp_.pair_jit_with_guest(trial);
++                    if (trial.resolved && trial.resolution == PcResolution::JitVerified) {
++                        trial.jit_note += " | verified direct-call edge and saved LR";
++                        hit = std::move(trial);
++                    } else {
++                        std::ostringstream why;
++                        why << " | call-edge rejected x0=0x" << std::hex << gstate.x[0]
++                            << " x20=0x" << gstate.x[20] << " target=0x" << destination
++                            << " detail=" << trial.jit_note;
++                        hit.jit_note += why.str();
++                    }
++                } else {
++                    std::ostringstream why;
++                    why << " | direct-call candidate LR=0x" << std::hex << gstate.x[30]
++                        << " expected=0x" << (gstate.pc + 4);
++                    hit.jit_note += why.str();
++                }
++            }
++        }
++        anchored_pair=hit.resolved&&hit.resolution==PcResolution::JitVerified;
+         // Houdini's CpuContext.pc can name the adjacent block or call site in
+@@ -975,2 +1039,23 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+ 
++    // Stable machine-readable observations; an unresolved candidate is never
++    // promoted to a verified pair by the consumer.
++    const bool verified=anchored_pair&&hit.in_jit && hit.resolved && hit.resolution==PcResolution::JitVerified;
++    std::ostringstream json;
++    json<<"HTRACE_JSON {\"schema\":1,\"pid\":"<<pid_<<",\"tid\":"<<tid
++        <<",\"verified\":"<<(verified?"true":"false")
++        <<",\"resolution\":"<<static_cast<int>(hit.resolution)
++        <<",\"hostPc\":\"0x"<<hx(hit.jit_fault_addr,16)<<"\",\"resumePc\":\"0x"<<hx(regs.rip,16)
++        <<"\",\"guestPc\":\"0x"<<hx(hit.exact_pc,16)<<"\",\"snapshotPc\":\"0x"<<hx(gstate.pc,16)
++        <<"\",\"address\":\"0x"<<hx(ea,16)<<"\",\"size\":"<<asz
++        <<",\"direction\":\""<<(!dir_known?"unknown":is_write?"write":"read")<<"\",\"guestBytes\":\"";
++    constexpr char digits[]="0123456789abcdef";
++    for(auto byte:hit.exact_bytes) json<<digits[byte>>4]<<digits[byte&15];
++    json<<"\",\"hostBytes\":\"";
++    std::uint8_t bytes[15]{};
++    const auto len=hit.jit_fault_op.len;
++    if(len>0&&len<=15&&maps_.read_bytes(hit.jit_fault_addr,bytes,len))
++        for(unsigned i=0;i<len;++i) json<<digits[bytes[i]>>4]<<digits[bytes[i]&15];
++    json<<"\"}";
++    std::cout<<json.str()<<std::endl;
++
+     if (opt_.quiet) {
+@@ -1097,11 +1182,18 @@ void WTracer::cleanup() {
+         if (!thread_alive(t)) continue;
+-        // Un hilo que quedo parado por una trama de watchpoint solo acepta el
+-        // detach si se le reanuda antes: PTRACE_DETACH sobre un hilo en
+-        // group-stop lo deja parado y el proceso parece congelado.
+-        if (stopped_.count(t)) ptrace(PTRACE_CONT, t, nullptr, nullptr);
+-        // Los watchpoints son POR HILO y se limpian aunque el hilo este parado
+-        // por una trampa: si no, el proceso quedaria con breakpoints puestos al
+-        // reanudar, que es el peor fallo posible de una herramienta asi.
+-        HardwareWatchpoint::clear(t);
+-        ptrace(PTRACE_DETACH, t, nullptr, nullptr);
++        // POKEUSER and DETACH require a ptrace stop. Never resume a thread
++        // between clearing its debug registers and detaching with signal 0.
++        user_regs_struct state{};
++        if (ptrace(PTRACE_GETREGS,t,nullptr,&state)!=0 && !stop_thread(t)) {
++            cleanup_ok_=false; std::fprintf(stderr,"[cleanup] could not stop tid=%d\n",t); continue;
++        }
++        bool clean=true;
++        if(auto saved=saved_debug_.find(t);saved!=saved_debug_.end()) {
++            clean=HardwareWatchpoint::poke_dr(t,7,0);
++            for(int slot:{0,1,2,3,6}) clean=HardwareWatchpoint::poke_dr(t,slot,saved->second[slot])&&clean;
++            clean=HardwareWatchpoint::poke_dr(t,7,saved->second[7])&&clean;
++            for(int slot:{0,1,2,3,6,7}) clean=HardwareWatchpoint::peek_dr(t,slot)==saved->second[slot]&&clean;
++        }
++        const bool detached=ptrace(PTRACE_DETACH,t,nullptr,nullptr)==0;
++        cleanup_ok_=cleanup_ok_&&clean&&detached;
++        std::fprintf(stderr,"[cleanup] tid=%d debug_restored=%d detached=%d\n",t,clean,detached);
+     }
+@@ -1112,2 +1204,9 @@ void WTracer::cleanup() {
+ int WTracer::run() {
++    SignalGuard sigs;
++    g_signalled = 0;
++    // This maintained integration requires one explicitly selected thread.
++    if(opt_.only_tid<=0||opt_.seconds<1||opt_.seconds>60||opt_.len>32||opt_.base>UINT64_MAX-39) {
++        std::fprintf(stderr,"Explicit --tid, 1..60 seconds, and at most 32 bounded bytes are required\n");
++        return 1;
++    }
+     if (opt_.base == 0) {
+@@ -1173,2 +1272,15 @@ int WTracer::run() {
+     const int nstop0 = stop_all();
++    for(pid_t tid:stopped_) {
++        std::array<long,8> saved{};
++        bool ok=true;
++        for(int slot:{0,1,2,3,6,7}) {
++            errno=0; saved[slot]=HardwareWatchpoint::peek_dr(tid,slot);
++            if(errno) ok=false;
++        }
++        if(!ok||(saved[7]&0xff)) {
++            std::fprintf(stderr,"Refusing occupied or unreadable hardware debug state\n");
++            cleanup(); return 1;
++        }
++        saved_debug_[tid]=saved;
++    }
+     const int narm0 = arm_all();
+@@ -1183,5 +1295,5 @@ int WTracer::run() {
+ 
+-    SignalGuard sigs;
+-    g_signalled = 0;
++    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(opt_.seconds);
+     while (!stop_) {
++        if(std::chrono::steady_clock::now()>=deadline) break;
+         // Ctrl-C o kill del tracer: se sale por el camino normal para poder
+@@ -1238,3 +1350,4 @@ int WTracer::run() {
+         const bool had_hit = dispatch_trap(got, st);
+-        ptrace(PTRACE_CONT, got, nullptr, nullptr);
++        const auto pass=(!had_hit&&(st>>16)==0)?SIGTRAP:0;
++        ptrace(PTRACE_CONT, got, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(pass)));
+         stopped_.erase(got);
+@@ -1255,3 +1368,3 @@ int WTracer::run() {
+     print_summary();
+-    return 0;
++    return cleanup_ok_?0:2;
+ }
+@@ -1291,3 +1404,7 @@ int cmd_wtrace(int argc, char** argv) {
+         std::string a = argv[i];
+-        if (a == "--reads") {
++        if (a == "--tid" && i + 1 < argc) {
++            opt.only_tid=static_cast<pid_t>(std::atoi(argv[++i]));
++        } else if(a == "--seconds" && i+1<argc) {
++            opt.seconds=std::atoi(argv[++i]);
++        } else if (a == "--reads") {
+             opt.reads = true;

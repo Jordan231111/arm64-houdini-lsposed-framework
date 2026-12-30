@@ -100,9 +100,14 @@ Managed work must use an attached guest worker or the engine's validated owning 
 Direct host Frida-thread calls were not a reliable substitute on this image. The production
 module and the Vector/LSPatch acceptance fixtures do not depend on Frida.
 
-Unreal needs a separately reviewed SDK/object-lifetime adapter. A mapped engine library is not
-proof that its UObject model is ready. See the deliberately unavailable defaults in the
-[Unreal starter](../examples/unreal/bindings.h).
+Unreal uses a reviewed consumer layout with the shared `unreal::Runtime`: bounded UObject/FName
+inspection, serial/epoch handles, game-thread/GC checks and reflected local ProcessEvent frames.
+The [generic starter](../examples/unreal/reflection.cpp) and optional Hello Neighbor adapter are
+described in [advanced guest capabilities](ADVANCED_GUEST.md). A library match alone is not readiness.
+
+`guest::ReloadableLibrary` provides generation leases and drain-before-close for owner-controlled
+plugins. This does not replace the process-scoped IL2CPP observer or establish arbitrary engine
+unload safety. Its exact ownership contract and 50-cycle live test are also documented there.
 
 ## Debug a startup location
 
@@ -123,9 +128,11 @@ exact host/guest pairs for one translation lifetime:
 {"buildId":"00112233445566778899aabbccddeeff00112233","pairs":[["0x1001","0x2080"]]}
 ```
 
-Use `--host-pc "$HOST_PC" --map "$MAP"` instead of `--guest-pc`. There is no interpolation,
-automatic JIT discovery, breakpoint/watchpoint management or live data-access attribution.
-A startup marker, trace timestamp or shared file offset cannot supply the missing correspondence.
+Use `--host-pc "$HOST_PC" --map "$MAP"` instead of `--guest-pc`. There is no interpolation.
+The optional [live collector](ADVANCED_GUEST.md#bounded-live-jit-observation) can now supply
+verified observed memory-access pairs on one pinned bridge. It retains unresolved events and
+checks process, ELF and instruction identity. It is not a universal translator map or cache-lifetime
+tracker. A startup marker, trace timestamp or shared file offset cannot supply correspondence.
 
 ## Provenance
 

@@ -89,6 +89,12 @@ Xrefs/prologues are heuristics: verify candidates against disassembly and the ta
 
 ## Dynamic inspection
 
+The optional [live JIT collector](../docs/ADVANCED_GUEST.md#bounded-live-jit-observation) uses
+`build_htrace.py` and `live_jit.py` with an external pinned provider. It records bounded observed
+memory-access pairs, rejected candidates, exact input identities and detach/restoration evidence.
+It is not included in the APK and does not promise a universal translator map. Keep the matching
+`capture.json` beside `pairs.json`; saved host addresses have no live lifetime guarantee.
+
 Use the matching Frida client/server/bridge workflow in
 [FRIDA_EMULATOR_QUICKSTART.md](../docs/FRIDA_EMULATOR_QUICKSTART.md). IDA/Hex-Rays is the
 primary native-analysis workflow; JEB Pro is preferred for heavily obfuscated DEX, with JADX

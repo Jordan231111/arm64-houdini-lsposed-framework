@@ -58,25 +58,26 @@ class PrepareGoogleAuth {
                 }
             });
         }
-        if (!provider.equals("app.revanced.android.gms") || provider.equals(args[3])
+        if (!provider.equals("app.morphe.android.gms") || provider.equals(args[3])
                 || !actions.contains(provider + ".auth.GOOGLE_SIGN_IN")
                 || !actions.contains(provider + ".auth.api.signin.service.START"))
             throw new IllegalStateException("Companion does not declare the supported authentication protocol");
         String publisherSha1 = digest("SHA-1", publisher), companionSha256 = digest("SHA-256", companionSigner);
         String module = args[3], profile = args[5], target = args[6];
         Map<String, Object> values = new TreeMap<>();
-        boolean credentials = profile.equals("microg-credentials-v1") || profile.equals("microg-play-games-v1");
+        boolean credentials = profile.equals("microg-credentials-v2") || profile.equals("microg-play-games-v2");
         values.put(provider + ".SPOOFED_PACKAGE_SIGNATURE", publisherSha1);
+        values.put("app.revanced.MICROG_PACKAGE_NAME", provider);
         switch (profile) {
-            case "microg-sign-in-v1" -> {
+            case "microg-sign-in-v2" -> {
                 values.put(module + ".auth.provider", provider);
                 values.put(module + ".auth.certificate", companionSha256);
             }
-            case "microg-legacy-v1", "microg-credentials-v1" -> {
+            case "microg-legacy-v2", "microg-credentials-v2" -> {
                 values.put(provider + ".SPOOFED_PACKAGE_NAME", target);
                 values.put(provider + ".COMPANION_CERTIFICATE_SHA256", companionSha256);
             }
-            case "microg-play-games-v1" -> {
+            case "microg-play-games-v2" -> {
                 values.put(provider + ".SPOOFED_PACKAGE_NAME", target);
                 values.put(provider + ".SPOOFED_PACKAGE_SIGNATURE", publisherSha1.toUpperCase(java.util.Locale.ROOT));
                 values.put(module + ".MICROG_PLAY_GAMES", -1);
@@ -90,7 +91,7 @@ class PrepareGoogleAuth {
             var config = JsonParser.parseString(new String(zip.getInputStream(zip.getEntry("assets/lspatch/config.json"))
                     .readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
             var embedded = config.get("originalSignature");
-            boolean stock = profile.equals("microg-credentials-v1");
+            boolean stock = profile.equals("microg-credentials-v2");
             if (config.get("sigBypassLevel").getAsInt() != (stock ? 0 : 2))
                 throw new IllegalStateException("Unexpected loader signature mode");
             if (embedded == null || embedded.isJsonNull() || embedded.getAsString().isEmpty()) {

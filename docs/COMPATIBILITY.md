@@ -6,9 +6,11 @@ The template remains app-neutral. `app/src/main` contains no application-specifi
 package allowlists beyond the configurable example scope, gameplay functions or address tables.
 Optional adapters live under `examples/`; acceptance implementations live under `tests/device/`.
 
-The universal-template baseline is [e3a6ac5](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928),
-also the upstream HEAD checked during this continuation. The earlier rewrite ended at `bd42aab`.
-All continuation work is local. **Verified** means the specified operation ran; **Implemented**
+The rewrite began from universal-template [e3a6ac5](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928).
+Shared tooling is now aligned through [1a399bf](https://github.com/Jordan231111/lsposed-universal-template/tree/1a399bf53733754780f18f9d5e9eb8baad8bbe61);
+see the [alignment review](UNIVERSAL_ALIGNMENT.md). The earlier rewrite ended at `bd42aab`.
+Slayer is excluded from release acceptance at the user's request; its historical results remain below.
+**Verified** means the specified operation ran; **Implemented**
 means code exists without complete runtime coverage; **Unsupported** is an explicit boundary;
 **Untested** means no claim is made for that integration or environment.
 
@@ -16,7 +18,7 @@ means code exists without complete runtime coverage; **Unsupported** is an expli
 
 | Universal-template operation | Guest status | Implementation and difference |
 | --- | --- | --- |
-| Configure package, scope, JNI name and library together | Verified | Existing configuration tool and metadata contract retained. Configure a unique module ID before installation. |
+| Configure package, scope, JNI name and library together | Verified | Existing configuration tool and metadata contract retained. The public `ENABLE_NATIVE_SHADOWHOOK` flag remains as the default for the selected native runtime, including guest mode. Configure a unique module ID before installation. |
 | Package/process filters, Application handoff, Activity replacement | Verified | Existing Java entry and bootstrap retained. LSPatch and rooted Vector delivery exercised. |
 | Menu, BOOL/FLOAT/integer/choice controls, persistence and revision ordering | Verified | Existing registry/UI APIs retained. Ten embedded UI/lifecycle checks passed with a real modified native function. |
 | `NativeBridge` load/install/status/settings | Verified | One guest JNI library, synchronized initialization and settings publication. Status does not load code. |
@@ -67,7 +69,7 @@ These are distinct claims, not interchangeable evidence.
 | IL2CPP: Archero 8.5.1 (14891), rooted Vector | Optional example binds through metadata, installs guest hooks, changes visual scale 1→2→1 from the menu and restores 2 after a cold restart. Observed outgoing −150→−300 at 2× damage and hero −100→0 with Godmode. | Complete reference feature parity, other chapters/modes, prolonged play, every weapon/target, and a physical ARM device. Defense 2× was enabled and a 50-HP loss observed, but the short periodic sample did not retain that exact incoming-call pair. |
 | IL2CPP: Epic Conquest 2 3.2.3 | Managed checks, five retained epochs/two unload-resume cycles and 30-second stability. Three additional full shutdown/fresh-process cycles passed the production drain barrier with a held managed call/two roots, late-admission rejection and stale binding rejection. | Game-specific behavior and in-process physical engine replacement are not claimed. |
 | IL2CPP: Neural Cloud 2.0.4 | Same independent managed checks; calibration found four slots. | Game-specific feature behavior is not claimed. |
-| IL2CPP: Slayer Legend 700.1.1 (711) | Managed checks and five retained epochs/two unload-resume cycles complete. Removing Slayer from automatic IL2CPP dumper scope restored two 65-second ordinary launches. A Java-only module with no hooks/native payload still triggers LIAPP under Vector 2.0 and a separately cloned Vector 2.2 instance. HMA, namespace isolation and disabling Core Patch did not fix module acceptance. | Stable module-delivered session remains failed. No LIAPP workaround or game-specific behavior is claimed. |
+| IL2CPP: Slayer Legend 700.1.1 (711), excluded from release acceptance | Historical managed checks and five retained epochs/two unload-resume cycles complete. Removing Slayer from automatic IL2CPP dumper scope restored two 65-second ordinary launches. A Java-only module with no hooks/native payload still triggers LIAPP under Vector 2.0 and a separately cloned Vector 2.2 instance. HMA, namespace isolation and disabling Core Patch did not fix module acceptance. | User requested no further Slayer work. Stable module-delivered session remains unverified; no LIAPP workaround or game-specific behavior is claimed. |
 | IL2CPP: AllRelic 1.3.3 (165) | Managed checks, five retained epochs/two unload-resume cycles, active-scope timeout, retained shutdown guard and 30-second stability. Three additional full shutdown/fresh-process cycles passed the production drain barrier with a held call/two roots and stale binding rejection. | Game-specific behavior and in-process physical engine replacement are not claimed. |
 | Unreal: Hello Neighbor 2.3.55 (648) | Menu-driven ProcessEvent 1→0.5→2→1, independent getter, world/restart tests and rejection checks passed. Fresh adapter tokens reject epoch collisions. The reviewed clock-import callback handles distant load placement. Real GFrameCounter JIT accesses mapped and a capture passed identity revalidation. | UE5, alternate layouts, complex frames, RPC, render-thread work, GC/physical-unload races and broad gameplay parity. Unresolved JIT events remain excluded. |
 | Mono, Flutter, Godot and other engines | No engine-specific acceptance in this pass. | Generic native primitives do not establish those engines' object models or feature compatibility. |

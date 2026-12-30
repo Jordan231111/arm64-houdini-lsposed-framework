@@ -4,6 +4,8 @@
 
 [ARM64 guest runtime](ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility matrix](COMPATIBILITY.md)
 
+[Universal-template alignment and release scope](UNIVERSAL_ALIGNMENT.md)
+
 [Unreal reflection, owned plugin reload and live JIT observations](ADVANCED_GUEST.md)
 
 [Pinned JIT entry lifetimes, eviction observations and interpreter transitions](JIT_LIFETIME.md)

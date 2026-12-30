@@ -98,7 +98,7 @@ Use a single target string or an ordered list matching the scope file.
 ```sh
 python3 tools/configure-template.py --package org.example.module --name Example \
   --target org.example.host --native-lib example --host-library libexamplehost.so \
-  --microg microg-sign-in-v1
+  --microg microg-sign-in-v2
 ```
 
 Omit the two host options to preserve the current settings during a rename. Pass `none` explicitly
@@ -107,10 +107,10 @@ module already implements the corresponding runtime integration.
 
 | Requirement | Checked host configuration |
 | --- | --- |
-| `microg-sign-in-v1` | Module-scoped provider and certificate |
-| `microg-legacy-v1` | Companion-scoped package and certificate |
-| `microg-credentials-v1` | Legacy fields and credential provider permission with normal platform signatures |
-| `microg-play-games-v1` | Module-scoped Games and Identity flags, certificate and provider permission |
+| `microg-sign-in-v2` | Module-scoped provider and certificate |
+| `microg-legacy-v2` | Companion-scoped package and certificate |
+| `microg-credentials-v2` | Legacy fields and credential provider permission with normal platform signatures |
+| `microg-play-games-v2` | Module-scoped Games and Identity flags, certificate and provider permission |
 
 For a declared integration, add `--google-companion /absolute/companion.apk` to the packaging
 command. The tool checks the companion package, signing pin and service declarations. It also

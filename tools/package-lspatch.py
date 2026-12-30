@@ -218,10 +218,10 @@ def main():
     doc, requirements_digest = read_module(module, module_package, target_package)
     if bool(doc["requires"]) != bool(companion):
         raise ValueError("Supply --google-companion exactly when the descriptor requires MicroG")
-    if companion and (signer(companion) != expected or apk_identity(companion)[0] != "app.revanced.android.gms"):
+    if companion and (signer(companion) != expected or apk_identity(companion)[0] != "app.morphe.android.gms"):
         raise ValueError("Unexpected companion signer or package")
     # The credential provider profile leaves platform package signatures untouched.
-    signature_level = 0 if doc["requires"] == ["microg-credentials-v1"] else 2
+    signature_level = 0 if doc["requires"] == ["microg-credentials-v2"] else 2
     originals = {split: path for path, (_, _, split) in zip(inputs, identities)}
     library = doc["native"]["host"]
     found = library is None
@@ -272,7 +272,7 @@ def main():
                         key, "AndroidManifest.xml", manifest, env=env)
                     auth = json.loads((directory / "identity.json").read_bytes())
                     if (auth["companion_certificate_sha256"] != expected or auth["publisher_certificate_sha256"] not in publishers
-                            or auth["profile"] != doc["requires"][0] or auth["provider"] != "app.revanced.android.gms"):
+                            or auth["profile"] != doc["requires"][0] or auth["provider"] != "app.morphe.android.gms"):
                         raise ValueError("Host authentication identity changed")
                     with zipfile.ZipFile(final) as archive:
                         if archive.read("AndroidManifest.xml") != manifest.read_bytes():

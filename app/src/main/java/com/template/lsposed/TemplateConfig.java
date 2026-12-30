@@ -50,8 +50,11 @@ public final class TemplateConfig {
     /** Use separate activity windows if the host also handles touches on the menu. */
     public static final boolean ISOLATE_OVERLAY_INPUT = false;
 
+    /** Universal-template compatibility flag for native startup, including the guest backend. */
+    public static final boolean ENABLE_NATIVE_SHADOWHOOK = BuildConfig.HAS_NATIVE_RUNTIME;
+
     /** Start the selected native runtime. Java-only packages never request a library. */
-    public static final boolean ENABLE_NATIVE_RUNTIME = BuildConfig.HAS_NATIVE_RUNTIME;
+    public static final boolean ENABLE_NATIVE_RUNTIME = ENABLE_NATIVE_SHADOWHOOK;
 
     /** Opt in for an IL2CPP target. No metadata APIs run until managed initialization is observed. */
     public static final boolean ENABLE_IL2CPP_RUNTIME = false;

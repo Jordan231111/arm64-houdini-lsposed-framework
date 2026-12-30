@@ -33,7 +33,7 @@ jobs:
             platform-tools
             platforms;android-37.0
             build-tools;37.0.0
-            cmake;4.1.2
+            cmake;4.4.5
             ndk;30.0.16248370
 
       - name: Check host regressions and documentation examples
@@ -95,9 +95,9 @@ jobs:
         if: github.event_name == 'push'
         run: |
           file="$RUNNER_TEMP/companion.apk"
-          curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/7.6.4/microg-7.6.4-icon-arm64-v8a.apk
-          echo "a074e6b149806863b704f4aedd942b66308258dfff0dec05d0a0ef746208e08d  $file" | sha256sum -c -
-          for profile in microg-sign-in-v1 microg-play-games-v1 microg-credentials-v1 microg-legacy-v1; do
+          curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/8.0.5/microg-8.0.5-icon-arm64-v8a.apk
+          echo "7c4411d7fb0569ee423c374abc13d6ed91da5e209c08c71867def87796fdd16f  $file" | sha256sum -c -
+          for profile in microg-sign-in-v2 microg-play-games-v2 microg-credentials-v2 microg-legacy-v2; do
             python3 tests/device/build_embedded_fixture.py --output "$RUNNER_TEMP/$profile" \
               --google-companion "$file" --profile "$profile" || {
               tail -50 "$RUNNER_TEMP/$profile/build.log"

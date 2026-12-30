@@ -39,7 +39,7 @@ class ConfigureTests(unittest.TestCase):
             before = snapshot(self.root)
             self.assertNotEqual(self.configure(*args).returncode, 0)
             self.assertEqual(snapshot(self.root), before)
-        result = self.configure("--microg", "microg-sign-in-v1", "--host-library", "libhost.so")
+        result = self.configure("--microg", "microg-sign-in-v2", "--host-library", "libhost.so")
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self.configure("--target", "com.example.two", "--native-lib", "other")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -47,7 +47,7 @@ class ConfigureTests(unittest.TestCase):
             doc = json.loads((self.root / f"app/src/{kind}/assets/packaging.json").read_bytes())
             self.assertEqual(doc["module"], "com.review.module")
             self.assertEqual(doc["target"], ["com.example.target", "com.example.two"])
-            self.assertEqual(doc["requires"], ["microg-sign-in-v1"])
+            self.assertEqual(doc["requires"], ["microg-sign-in-v2"])
             self.assertEqual(doc["native"]["host"], "libhost.so")
             self.assertEqual(doc["native"]["module"], "libother.so" if kind == "native" else None)
 

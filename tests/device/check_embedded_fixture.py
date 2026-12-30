@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -30,8 +31,10 @@ def main():
     checks = []
 
     def adb(*parts):
-        result = subprocess.run(["adb", "-s", args.device, *map(str, parts)], check=True,
+        result = subprocess.run(["adb", "-s", args.device, *map(str, parts)],
                                 capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            raise RuntimeError(f"ADB command failed ({result.returncode}): {result.stdout}{result.stderr}")
         return result.stdout
 
     # MuMu 15's 64-bit UI Automator crashed in its shutdown thread. Run the same
@@ -215,7 +218,10 @@ def main():
         args.fixture.with_name("device.json").write_text(json.dumps(receipt, indent=2) + "\n")
         print(json.dumps(receipt, indent=2))
     finally:
-        adb("shell", "rm", "-f", remote)
+        try:
+            adb("shell", "rm", "-f", remote)
+        except RuntimeError as error:
+            print("Fixture XML cleanup failed: " + str(error), file=sys.stderr)
 
 
 if __name__ == "__main__":

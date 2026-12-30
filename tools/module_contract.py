@@ -5,7 +5,7 @@ import json
 import re
 import zipfile
 
-PROFILES = ("microg-sign-in-v1", "microg-legacy-v1", "microg-credentials-v1", "microg-play-games-v1")
+PROFILES = ("microg-sign-in-v2", "microg-legacy-v2", "microg-credentials-v2", "microg-play-games-v2")
 RUNTIME = {"type": "lspatch", "mode": "embedded", "api": 102}
 ENTRY = "assets/packaging.json"
 LIBRARY = re.compile(r"lib[A-Za-z0-9_+.-]{1,120}\.so")

@@ -77,7 +77,7 @@ class ProjectContracts(unittest.TestCase):
         self.meta = self.root / "app/src/main/resources/META-INF/xposed"
         self.meta.mkdir(parents=True)
         self.package = "com.example.module"
-        self.policy = dict(profile="microg-legacy-v1", host="libgame.so", library="libmodule.so")
+        self.policy = dict(profile="microg-legacy-v2", host="libgame.so", library="libmodule.so")
         for filename, content in {
             "java_init.list": self.package + ".Entry",
             "module.prop": "id=" + self.package + "\nminApiVersion=102\ntargetApiVersion=102",

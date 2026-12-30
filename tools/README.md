@@ -122,6 +122,10 @@ metadata is only available after initialization.
 
 ## Verified non-root bundles
 
+On Windows, put Git Bash's `bin` directory on `PATH` before running the packager;
+the pinned patcher downloader uses `bash`. Installing Git alone may expose only
+`git.exe` to PowerShell. Android build/signing tools are resolved separately.
+
 `python3 tools/package-lspatch.py --help` describes the maintained packaging command. It accepts
 one module plus original base/splits, checks scope and identity, verifies the embedded module,
 alignment and signer, and atomically publishes a SAI-compatible archive. Signing passwords stay

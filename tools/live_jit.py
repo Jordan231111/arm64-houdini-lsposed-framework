@@ -19,6 +19,8 @@ from elf_utils import ElfImage
 from guest_pc import address, build_id
 
 BRIDGE_ID = '9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177'
+TCB_ID = '577b00d0c922cf9287934dc6a346ae4001dd922e'
+INTERPRETER_SITES = {0x1102bf: ('read','4d8b36'),0x132134: ('write','4d8937')}
 
 
 def elf_identity(data):
@@ -66,7 +68,7 @@ def mapped(maps, pc, size, permission):
 
 
 def validated_pair(event, image, base):
-    if event.get('schema') != 1 or event.get('verified') is not True or event.get('resolution') != 3:
+    if event.get('schema') != 2 or event.get('verified') is not True or event.get('resolution') not in (3,7):
         raise ValueError('Provider did not establish an ordered JIT memory-access pair')
     host, guest = address(event['hostPc']), address(event['guestPc'])
     host_bytes, guest_bytes = bytes.fromhex(event['hostBytes']), bytes.fromhex(event['guestBytes'])
@@ -78,6 +80,23 @@ def validated_pair(event, image, base):
         raise ValueError('Guest instruction differs from the identified ELF')
     if address(event['resumePc']) != host+len(host_bytes):
         raise ValueError('Host trap PC does not follow the recorded instruction')
+    if event['resolution']==7:
+        site=address(event['interpreterSite'])
+        instruction=int.from_bytes(guest_bytes,'little')
+        ordinary=(instruction&0xff800000)==0xf9000000 or (instruction&0xff200000)==0xf8000000 or (instruction&0xff200c00)==0xf8200800
+        direction='read' if instruction&0x400000 else 'write'
+        if (event.get('inJit') is not False or event.get('hostKind')!=2 or event.get('size')!=8 or
+                not ordinary or (instruction>>22)&3>1 or direction!=event.get('direction') or
+                INTERPRETER_SITES.get(site)!=(event.get('direction'),event['hostBytes']) or
+                host!=address(event['interpreterBase'])+site or address(event['snapshotPc'])!=guest+4):
+            raise ValueError('Interpreter evidence does not match the pinned helper profile')
+        return host,relative
+    identity=bytes.fromhex(event['recordBytes'])
+    record_address,entry=address(event['recordAddress']),address(event['recordHostEntry'])
+    if len(identity)!=32 or not record_address or record_address&7 or host<entry or host-entry>32768:
+        raise ValueError('Missing or invalid reciprocal translation record')
+    if struct.unpack_from('<QQ',identity,8)!=(address(event['recordGuestEntry']),entry):
+        raise ValueError('Translation record identity fields disagree')
     return host, relative
 
 
@@ -110,7 +129,7 @@ def main():
         return adb('exec-out','su','-c',shlex.join(map(str,args)),timeout=timeout).stdout
     def cat(path):
         return root('cat',path)
-    record={'schema':1,'kind':'observed-jit-pairs','usable':False,'pid':a.pid,'tid':a.tid,
+    record={'schema':2,'kind':'observed-jit-pairs','usable':False,'pid':a.pid,'tid':a.tid,
             'device':a.device,'captureId':uuid.uuid4().hex,'startedUnixNs':time.time_ns(),
             'scope':'One selected thread and watched byte range; historical observations only',
             'events':[],'accepted':[],'rejected':[]}
@@ -128,11 +147,28 @@ def main():
                       if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5].endswith('/libhoudini.so')}
         if len(bridge_paths)!=1:
             raise ValueError('Expected one live Houdini image')
-        bridge=cat(bridge_paths.pop())
+        bridge_path=bridge_paths.pop()
+        bridge=cat(bridge_path)
         record['bridgeBuildId']=elf_identity(bridge)
         record['bridgeSha256']=hashlib.sha256(bridge).hexdigest()
         if record['bridgeBuildId']!=BRIDGE_ID:
             raise ValueError('Unvalidated bridge build; no tracer attached')
+        bridge_bases={int(line.split('-',1)[0],16) for line in before.splitlines()
+                      if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5]==bridge_path and int(line.split()[2],16)==0}
+        if len(bridge_bases)!=1: raise ValueError('Ambiguous translator load bias')
+        bridge_base=bridge_bases.pop()
+        tcb_paths={line.split(maxsplit=5)[5] for line in before.splitlines()
+                   if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5].endswith('/libtcb.so')}
+        if len(tcb_paths)!=1: raise ValueError('Expected one translator control-block image')
+        tcb_path=tcb_paths.pop()
+        tcb=cat(tcb_path)
+        record['tcbBuildId']=elf_identity(tcb)
+        record['tcbSha256']=hashlib.sha256(tcb).hexdigest()
+        if record['tcbBuildId']!=TCB_ID: raise ValueError('Unvalidated translator control-block build')
+        tcb_bases={int(line.split('-',1)[0],16) for line in before.splitlines()
+                   if len(line.split(maxsplit=5))==6 and line.split(maxsplit=5)[5]==tcb_path and int(line.split()[2],16)==0}
+        if len(tcb_bases)!=1: raise ValueError('Ambiguous translator control-block load bias')
+        tcb_base=tcb_bases.pop()
         root('mkdir',remote)
         adb('push',a.tracer,remote+'/htrace')
         root('chmod','755',remote+'/htrace')
@@ -148,6 +184,8 @@ def main():
         note=image.sections['.note.gnu.build-id']
         if read_memory(a.guest_base+note[3],note[5])!=image.span(note[4],note[5]):
             raise ValueError('Live guest build identity differs')
+        record['guestNoteAddress']=hex(a.guest_base+note[3])
+        record['guestNoteBytes']=image.span(note[4],note[5]).hex()
         mapped(before,a.address,a.length,'r')
         command=[remote+'/htrace','wtrace',str(a.pid),hex(a.address),str(a.length),str(a.hits),
                  '--tid',str(a.tid),'--seconds',str(a.seconds),'--reads','--quiet']
@@ -178,25 +216,44 @@ def main():
                 if event['pid']!=a.pid or event['tid']!=a.tid:
                     raise ValueError('Event identity mismatch')
                 host,relative=validated_pair(event,image,a.guest_base)
+                if event['resolution']==3:
+                    identity_address=address(event['recordAddress'])
+                    if read_memory(identity_address,32).hex()!=event['recordBytes']:
+                        raise ValueError('Translation record was retired, reused or changed during capture')
+                    entry=address(event['recordHostEntry'])
+                    header=read_memory(entry,10)
+                    if header[:6]!=bytes.fromhex('c785300b0000') or tcb_base+struct.unpack_from('<I',header,6)[0]!=identity_address:
+                        raise ValueError('Translation record and host entry no longer refer to each other')
+                elif address(event['interpreterBase'])!=bridge_base:
+                    raise ValueError('Interpreter site is outside the identified translator')
+                for pointer_address,pointer_value in event.get('immutablePointers',[]):
+                    pointer_address=address(pointer_address)
+                    for snapshot in [before,after]:
+                        line=mapped(snapshot,pointer_address,8,'r')
+                        if 'w' in line.split()[1]: raise ValueError('Address provenance is no longer read-only')
+                    if read_memory(pointer_address,8)!=struct.pack('<Q',address(pointer_value)):
+                        raise ValueError('PC-relative address provenance changed during capture')
                 for maps in [before,after]:
                     mapped(maps,host,len(bytes.fromhex(event['hostBytes'])),'x')
                     mapped(maps,a.guest_base+relative,4,'r')
                 for pc,expected in [(host,event['hostBytes']),(a.guest_base+relative,event['guestBytes'])]:
                     if read_memory(pc,len(bytes.fromhex(expected))).hex()!=expected:
                         raise ValueError('Observed instruction changed before post-capture verification')
-                record['accepted'].append({'hostPc':hex(host),'guestElfPc':hex(relative),'event':len(record['events'])-1})
+                record['accepted'].append({'hostPc':hex(host),'guestElfPc':hex(relative),'event':len(record['events'])-1,
+                                           'kind':'jit' if event['resolution']==3 else 'interpreter-context'})
             except (ValueError,KeyError) as error:
                 record['rejected'].append({'event':len(record['events'])-1,'reason':str(error)})
         by_host={}
         for pair in record['accepted']:
+            if pair['kind']!='jit': continue # Interpreter helper PCs serve many guest instructions.
             by_host.setdefault(pair['hostPc'],set()).add(pair['guestElfPc'])
-        if any(len(values)>1 for values in by_host.values()):
-            raise ValueError('Ambiguous host address within this capture')
+        record['ambiguousHostPcs']={host:sorted(values) for host,values in by_host.items() if len(values)>1}
         record['usable']=bool(record['accepted'])
-        if record['usable']:
+        unique_pairs=[[host,next(iter(values))] for host,values in by_host.items() if len(values)==1]
+        if unique_pairs:
             # Compatible offline symbolization input. It carries no live-pointer guarantee.
             (work/'pairs.json').write_text(json.dumps({'buildId':record['buildId'],
-                'pairs':[[host,next(iter(values))] for host,values in by_host.items()]},indent=2)+'\n')
+                'pairs':unique_pairs},indent=2)+'\n')
     except (OSError,ValueError,KeyError,subprocess.SubprocessError) as error:
         record['error']=str(error)
     finally:

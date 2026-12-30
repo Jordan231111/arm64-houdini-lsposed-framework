@@ -14,6 +14,7 @@ Configure a separate module with `tools/configure-template.py` before copying an
 | [Archero scalar acceptance example](archero_solo/module_features.cpp) | Specifically validated managed bindings for that app | Optional application-specific test of Godmode, damage, defense and visual scale. It is not a universal gameplay adapter or the complete Archero feature set. |
 | [Unreal reflection](unreal/reflection.cpp) | Reviewed layout, exports and game-thread callback | Uses the shared `unreal::Runtime` to validate and invoke a public engine query. No game-specific addresses or classes are supplied. |
 | [Owned native reload](custom_native/reloadable.cpp) | Owner-controlled plugin, exact exported ABI and background-work shutdown | Guarded calls, generation retirement, drained hooks and loader references. Does not manage foreign engine reloads. |
+| [Retained IL2CPP lifecycle](il2cpp/retained_lifecycle.cpp) | Engine-owner notifications before unload and after resume | Controller-thread stop/drain/restart, new bindings per epoch and fresh feature ownership after retirement. |
 | [Hello Neighbor acceptance](hello_neighbor/README.md) | Pinned ARM64 2.3.55 build only | Optional runnable menu-to-game-thread reflection roundtrip, restoration, world rebinding and restart-persistence test. |
 
 For the optional Archero example, configure a distinct module ID targeting `com.habby.archero`,

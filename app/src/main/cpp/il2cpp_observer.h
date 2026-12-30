@@ -4,7 +4,8 @@
 #include <string>
 
 namespace il2cpp {
-// Optional process-lifetime adapter; no game methods are hooked or invoked.
+// Optional engine adapter; no game methods are hooked or invoked. Guest stop/start
+// can rotate drained epochs while the owning engine keeps the image resident.
 using Ready = std::function<void(Runtime&)>;
 using Retired = std::function<void()>;
 // Ready runs on the observer worker. Retired only invalidates/signals and may run under the

@@ -30,6 +30,35 @@ Builds use the shared identity in [SIGNING.md](../SIGNING.md).
 
 ## ARM64 guest
 
+For retained Unity engine epochs, build a disposable module with an explicit QA identity and run
+the actual unload/resume driver. It stops feature/managed work before requesting unload, then
+waits for new readiness and tests expired bindings. The target must support this lifecycle.
+
+```sh
+python tests/device/build_guest_lifecycle_fixture.py --package com.example.authorized \
+  --qa-signing /path/to/qa-signing.json --output /new/lifecycle-fixture
+python tests/device/check_guest_lifecycle.py --device DEVICE_SERIAL \
+  --fixture /new/lifecycle-fixture/fixture.json --output artifacts/lifecycle.json --restart-target
+```
+
+Only the generated copy's signing pin is changed. The driver cleans its module and uniquely
+named files. An app process restart is a failed in-process lifecycle test, not a successful rebind.
+
+The RELRO pointer-hook fixture verifies imported-symbol lookup, warmed pointer dispatch,
+call-original, duplicate-owner rejection and restoration:
+
+```sh
+python tests/device/run_guest_probe.py --device DEVICE_SERIAL \
+  --source tests/device/guest_pointer_probe.cpp --extra-source app/src/main/cpp/native_utils.cpp \
+  --extra-source app/src/main/cpp/guest_hook.cpp --output artifacts/pointer-hooks.json
+```
+
+After [building the external provider](../docs/ADVANCED_GUEST.md#build-and-reproduce), use
+`tests/device/check_guest_trace.py --mode warm` or `--mode cold` with `--device`, `--tracer` and a
+new `--output` directory. It requires every independently named instruction, validates cleanup,
+and removes the owned app. Cold mode gates the first call until attachment and requires all four
+expected events plus the counter result; a missed access cannot pass using a later unrelated read.
+
 The [advanced capability guide](../docs/ADVANCED_GUEST.md) defines separate Unreal, owned-reload
 and JIT acceptance scopes. Reproduce the reload test with a disposable ARM64 host:
 
@@ -49,9 +78,9 @@ python tests/device/run_guest_probe.py --device DEVICE_SERIAL \
   --output artifacts/trace.json
 ```
 
-The worker runs for 180 seconds. The fixture provides named load/store instructions, including
-an adjacent pair. Capturing an access does not guarantee guest attribution; the latter's lazy
-saved LR produced explicitly rejected candidates on the measured bridge. The wrapper's negative
+The warm worker runs for 180 seconds. The fixture provides named load/store instructions, including
+an adjacent pair now covered by PC-marker evidence. Capturing an access still does not guarantee
+guest attribution. The wrapper's negative
 checks cover changed instruction bytes, wrong trap PCs, unresolved provider results and missing
 process identities. A historical record is not valid for a later process or cache lifetime.
 

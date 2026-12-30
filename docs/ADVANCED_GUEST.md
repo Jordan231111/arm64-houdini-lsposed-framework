@@ -1,138 +1,143 @@
-# Unreal, owned reloads and observed JIT pairs
+# Unreal, engine epochs and translated-code observations
 
-These are separate capabilities with separate acceptance boundaries. The Android module stays
-app-neutral. Engine layouts and gameplay bindings belong in consumer adapters or optional examples.
-See the [operation matrix](COMPATIBILITY.md) for the baseline APIs and remaining limitations.
+These capabilities have separate acceptance boundaries. The module stays app-neutral; application
+layouts, packages and gameplay bindings belong in optional adapters. See [compatibility](COMPATIBILITY.md).
 
 ## Unreal reflection
 
-[unreal_runtime.h](../app/src/main/cpp/unreal_runtime.h) provides bounded object-array and FName
-inspection, weak object identities, world epochs and checked local `ProcessEvent` dispatch.
-The consumer supplies a reviewed `Layout`, engine exports and the exact guest `ModuleInfo`.
-There are no guessed application offsets in this header. `guest::image_build_id` supports
-checking a consumer profile against its loaded ELF before using it.
+[unreal_runtime.h](../app/src/main/cpp/unreal_runtime.h) provides bounded object-array/FName inspection,
+weak identities, world epochs and checked local ProcessEvent dispatch. Supply a reviewed Layout,
+exports and exact guest ModuleInfo. `guest::image_build_id` checks the loaded image identity.
 
-Call `begin_frame()` from an independently established game-thread callback. Access checks the
-engine's game-thread ID and GC indicator. Object handles carry address, slot index, serial and
-epoch. Changing `GWorld` advances the epoch; `reset()` explicitly retires previous handles.
-This is borrowed engine access: the consumer must keep the image resident and stop calls before
-engine teardown. It is not a GC root, an arbitrary-thread reflection interface or a loader pin.
+Call `begin_frame()` on the established game thread. The adapter captures its owner TID and rejects
+other threads before reading engine memory, then checks the engine ID/GC flag. Handles include
+address, index, serial, epoch and a retained adapter-identity token. World changes advance the epoch;
+`reset()` invalidates old handles. `retire()` permanently closes an adapter before controlled
+owner-thread teardown. A new reviewed Runtime can rebind; old tokens cannot cross into it even if
+addresses, serials and numeric epochs match. Tokens neither own engine objects nor pin the image.
 
-`invoke()` checks the receiver's class ancestry, UFunction identity, non-RPC flags, parameter
-count/frame extent and the reflected name, type, offset, width, array dimension and return flag
-of every parameter. Supported scalar frames contain Float, Double, Int, Int64 and Object
-properties. Nontrivial strings, arrays, delegates, structs and bitfield booleans require additional
-owning ABI adapters. Object arguments must be live members of the object array and inherit the
-class required by their reflected ObjectProperty. Return pointers
-do not acquire ownership. Dispatch follows the reviewed virtual `ProcessEvent` slot and verifies
-that the destination is guest executable code.
+Invocation checks receiver ancestry, UFunction identity, non-RPC flags, frame count/extent and each
+property's name, type, offset, width, dimension and return flag. Object arguments must be live and
+inherit their reflected property class. Float, Double, Int, Int64 and Object scalar frames are
+implemented. Containers, strings, delegates, structs and bitfield booleans need owning ABI adapters.
+The reviewed virtual ProcessEvent entry must be guest code. Keep the engine resident and quiesce
+work before teardown; pointer results do not acquire ownership.
 
-- [Generic read-only reflection starter](../examples/unreal/reflection.cpp): checked world-time query.
-- [Native scalar starter](../examples/unreal/module_features.cpp): existing feature/settings workflow,
-  with explicit unavailable defaults until a consumer supplies its bindings.
-- [Runnable optional Hello Neighbor adapter](../examples/hello_neighbor/README.md): build-pinned
-  acceptance of the reusable reflection API and menu-to-native scheduling.
+The [generic starter](../examples/unreal/reflection.cpp) is read-only. The
+[optional Hello Neighbor adapter](../examples/hello_neighbor/README.md) passed actual Vector/menu
+invocation **1 → 0.5 → 2 → 1**, native-getter agreement, startup/Act 1 worlds, restart persistence,
+bad schemas/classes/threads/serials/epochs, and retirement/reconstruction during an epoch collision.
+It uses the reviewed clock import only for callers in FEngineLoop::Tick on the game thread outside
+GC. The current import callback also passed menu activation, cold restart with setting persistence
+and OFF restoration; the earlier inline callback supplied the Act 1 transition evidence.
+Clock results/errno are preserved. This avoids a near-trampoline requirement that failed under
+a different live load order. UE5, alternate layouts, actual GC-race stress, render-thread work and
+arbitrary engine-image replacement remain untested.
 
-Live acceptance on Hello Neighbor 2.3.55 ARM64 used Vector delivery. It traversed the real name
-pool/object array, found GameplayStatics and its UFunctions, and invoked time dilation
-**1 → 0.5 → 2 → 1**. An independent native getter confirmed both changed values. The adapter
-restores the baseline within the same game-thread callback. Incorrect parameter contracts,
-wrong-thread access, wrong serials and retired epochs were rejected. The check passed in both
-`Start` and `Act1_Main`, and again in a new process with the menu setting persisted. A final
-live check also rejected a valid UWorld supplied to an Actor parameter before dispatch.
+## Pointer-slot hooks
 
-The reviewed profile was derived from a live MobileDumper-7 SDK dump and exported engine code.
-Its FName block index width is 16; the initial diagnostic auto-detection of 14 was incorrect.
-The profile and that tool adaptation stay outside the shared runtime. UE5, alternate name/object
-layouts, actual GC races, editor/hot-reload, custom ProcessEvent ABIs and engine-library unloading
-remain untested. One Unreal application does not establish universal Unreal compatibility.
+`guest::PointerHook` supports reviewed pointer-sized **data** slots and exact native ABIs.
+`install_pointer` checks image ownership/permissions, atomically replaces the expected pointer and
+restores page permissions. `remove_pointer` restores the slot. Release saved ownership only after
+external quiescence; keep the slot image and both functions resident for live calls.
+[guest_imports.h](../app/src/main/cpp/guest_imports.h) resolves ordinary AArch64 PLT RELA/JUMP_SLOT
+entries by exact name. Packed/authenticated relocations and unknown representations are unsupported.
+
+The owned RELRO fixture passed **20,000 warm calls and 50 restore cycles**, call-original and
+permission restoration. The real Unreal adapter uses the same implementation. This is an additional
+dispatch path, not an expanded inline patch or a forced mapping replacement.
 
 ## Owner-controlled native reload
 
-[guest_lifetime.h](../app/src/main/cpp/guest_lifetime.h) adds `ReloadableLibrary` and typed
-`BoundFunction<R(Args...)>` wrappers. `open_owned()` takes a loader reference, `bind()` resolves a
-function from that image, and each admitted call holds a lease on its generation.
-`install_owned_hook()` accepts a fresh shared hook and records its ownership before exposing it.
+[guest_lifetime.h](../app/src/main/cpp/guest_lifetime.h) provides ReloadableLibrary and typed
+BoundFunction wrappers. Calls acquire generation leases. Close stops admission, drains calls,
+restores hooks, releases quiescent trampolines and closes the loader reference. Timeout retains
+the image. Reentrant close and stale wrappers are rejected, including after address reuse.
 
-`close()` stops admission, waits for calls to drain, restores owned hooks, releases quiescent
-trampolines and closes the loader reference. A timeout leaves the image pinned and rejects new
-calls. A close attempted from inside an admitted call returns `busy`. Older bound functions stay
-retired even when a later load reuses the same address. Incomplete destruction intentionally retains
-the loader reference rather than unloading active code.
+Every external call must use a wrapper; the owner stops plugin background work before close.
+Foreign dlclose, raw pointers and returned-object ownership are outside this contract. The
+[starter](../examples/custom_native/reloadable.cpp) and [probe](../tests/device/guest_reload_probe.cpp)
+completed **50 reloads/observed unloads** and **1,275 stale-call rejections**. Engine epochs use the
+separate API below.
 
-The owner must route **every external call** through a bound wrapper and stop plugin-created
-background activity before closing. Foreign `dlclose`, raw cached pointers, returned object
-lifetimes, arbitrary module replacement and IL2CPP/Unreal engine reloads are outside this contract.
-The process-scoped IL2CPP observer has not become a reloadable engine observer.
+## Retained engine epochs
 
-[Starter](../examples/custom_native/reloadable.cpp) and [device probe](../tests/device/guest_reload_probe.cpp)
-show the contract. Live ARM64-under-Houdini acceptance completed **50 reloads and 50 observed
-unloads**, rejected **1,275 stale calls**, preserved 50 hooked call-original results, rejected
-duplicate hook ownership/reentrant close, and retained the image across a deterministic blocked-call
-timeout. This validates owner-controlled plugin reload, not arbitrary application teardown races.
+IL2CPP `Runtime::retire_and_drain` closes admission, waits for attached scopes, detaches owned
+threads while the VM is alive and releases retained/deferred GC roots. Failure keeps rebinding
+blocked: retain the VM and retry. Reentrant draining is rejected. `lifetime_status()` reports
+admission, draining, active calls and owned roots. Raw `api()` calls require an attached scope.
+`invalidate()` remains nonblocking; it does not clean live roots or establish quiescence.
+
+The guest observer can stop/drain and start a new epoch against the same retained image, rearm
+readiness and reject old metadata/root generations. Original trampolines remain resident. Start/stop
+from callbacks is rejected; use a controller thread. Its shutdown hook defers the original if
+retirement cannot drain. Coordinate teardown and inspect failures before destroying the VM.
+
+AllRelic and Epic Conquest 2 each passed **five epochs and two real Unity unload/resume callbacks
+in one process**. AllRelic also retained an active managed scope/root across a retirement timeout,
+then released it and verified drained counters. Slayer Legend restarted during the test and remains
+a failed run. Unity unload retains the engine while removing scenes; Android Unity quit ends the
+process. [Unity documents these distinct lifetimes](https://docs.unity.com/en-us/engine/6000.6/manual/platform-specific/android/developing/unityasa-library).
+
+Use the [starter](../examples/il2cpp/retained_lifecycle.cpp), rebuild bindings every epoch and create
+fresh feature ownership after a feature graph retires. Arbitrary physical engine replacement,
+foreign dlclose and unknown teardown protocols require an explicit owner integration. A library
+poll is not a teardown barrier.
 
 ## Bounded live JIT observation
 
-[live_jit.py](../tools/live_jit.py) collects observed memory-access pairs from an external,
-patched [libhoudinitrace](https://github.com/pinwhell/libhoudinitrace) provider. It is a host
-diagnostic, not a dependency of the shipped module. Its current bridge profile is restricted to
-Houdini GNU build ID `9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177`.
+[live_jit.py](../tools/live_jit.py) uses an external patched
+[libhoudinitrace](https://github.com/pinwhell/libhoudinitrace) provider; nothing is linked into the APK.
+The profile requires Houdini `9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177` and libtcb
+`577b00d0c922cf9287934dc6a346ae4001dd922e`.
 
-The wrapper checks the bridge identity, supplied guest ELF/build ID, live header/note, PID/TID
-start identities, and readable/executable mappings. It accepts only anchored, ordered 1:1 JIT
-memory-access pairs and verifies host and guest instruction bytes after capture. A candidate
-from a nearby guest-code scan is not promoted to a verified pair. A direct-call adaptation
-requires a real BL, matching saved LR and bounded MOV argument setup from saved registers.
+Schema-2 captures check process/thread starts, guest ELF/note, maps, instruction bytes and reciprocal
+translation records. A host entry marker points to a record containing guest/host entries, and the
+host entry points back. Records identify translations, not a complete instruction source map.
 
-The provider saves hardware debug registers, refuses occupied slots, scopes attachment to one
-explicit TID, imposes a time/hit bound, restores registers while stopped, and detaches. The wrapper
-requires restoration/detach confirmation plus a live untraced, non-stopped target thread.
-For data watchpoints it acknowledges DR6 and resumes at the post-access PC; it does not single-step
-with disabled slots and thereby miss an adjacent access. Do not forcibly kill an attached tracer.
+Forward instruction boundaries preserve REX prefixes and reject conflicting decodings. PC markers
+separate validated inline leaf accesses; read-only PC-relative/GOT sources are checked before/after
+capture. This mapped real engine frame-counter loads and stores; build-specific locations belong
+to the [optional acceptance adapter](../examples/hello_neighbor/README.md). Uncertain candidates
+remain excluded from verified pairs.
 
-Each output directory contains raw observations, accepted/rejected events, before/after maps,
-process identity, hashes, cleanup evidence and an optional `pairs.json` for offline symbolization.
-**These are historical observations, not live code-cache pointers.** There is no interpolation,
-cache-reuse guarantee, translator eviction notification or safe cross-process reuse. The host
-instruction PC and post-instruction trap PC are recorded separately.
+The cold path validates pinned integer64 interpreter helpers through native bytes, context identity,
+predecessor PC, address/size/direction and transferred value. Other widths and pair/SIMD/atomic/
+authenticated operations are outside this profile. Interpreter observations stay contextual: a shared
+helper serves many guest PCs, so they are not exported as a static host-PC table. Ambiguous JIT PCs
+are also excluded from pairs.json.
 
-Live evidence includes warmed owned load/store functions, repeated captures and a cold process
-restart. A second fixture captures adjacent loads/stores even when its lazy saved LR prevents
-guest attribution. A real Hello Neighbor frame-counter trace also produced ambiguous/unresolved
-candidates. Those observations are retained and excluded from verified pairs. Full translator/JIT
-mapping, every emitted instruction, interpreter coverage, guest execution breakpoints and broad
-game-code attribution remain missing. Issue #1 is not fully resolved by these bounded results.
+Hardware watchpoints cover one explicit TID. Existing debug slots are refused, collection is bounded,
+and stopped-register restoration/detach is verified. Data traps acknowledge DR6 without stepping
+over an unobserved adjacent access. The wrapper confirms a live untraced target thread. Do not
+forcibly kill an attached tracer.
 
-### Build the external provider
+Captures retain raw logs, accepted/rejected events, maps, hashes and cleanup evidence. The rebuilt
+provider passed **16/16 warm events at four named instructions**, **4/4 cold interpreter events**
+and **198 decoder/negative tests**. [check_jit_capture.py](../tools/check_jit_capture.py) rechecks
+identities without attachment: a real Unreal capture passed, then failed after process exit.
+This is a point-in-time check, not a residency lease, execution guarantee or continuous eviction
+stream. Universal instruction attribution, all bridges and generic execution breakpoints are not
+established. Issue #1's universal-debugger interpretation remains broader than this tested API.
 
-Use local checkouts of these pinned sources:
+### Build and reproduce
 
-- libhoudinitrace `2ef2a73f862fc76d18dd27e16ed4a615aa904003`.
-- Capstone `b2bf6327b5c7dc43829130b7ccdb02ef9a65a990` (6.0.0-Alpha11).
-
-[build_htrace.py](../tools/build_htrace.py) archives the committed source into a **new** output
-directory, applies the local integration patch and builds an Android x86_64 diagnostic. It leaves
-the original checkouts unchanged and records input/output identities. Local dirty source changes
-are deliberately not included; the repository's integration patch supplies the reviewed changes.
-No full external source or binary is vendored in the template. Upstream libhoudinitrace had no
-license file at the pinned revision; its source remains an explicitly supplied external dependency.
+Supply libhoudinitrace `2ef2a73f862fc76d18dd27e16ed4a615aa904003` and Capstone
+`b2bf6327b5c7dc43829130b7ccdb02ef9a65a990` (6.0.0-Alpha11) as local checkouts.
+[build_htrace.py](../tools/build_htrace.py) archives their committed source into a new directory,
+applies the integration patch and records input/binary hashes. Input checkouts remain unchanged.
+No full external source/binary is vendored; libhoudinitrace had no license file at the pin.
 
 ```sh
 python tools/build_htrace.py --source /path/to/libhoudinitrace --capstone /path/to/capstone \
-  --ndk /path/to/android-ndk --cmake /path/to/cmake --ninja /path/to/ninja --output /new/build/directory
+  --ndk /path/to/android-ndk --cmake /path/to/cmake --ninja /path/to/ninja --output /new/provider
+python tests/device/check_guest_trace.py --device DEVICE --tracer /new/provider/build/htrace \
+  --mode warm --output /new/warm-test
+python tests/device/check_guest_trace.py --device DEVICE --tracer /new/provider/build/htrace \
+  --mode cold --output /new/cold-test
 ```
 
-Only scoped `wtrace`, read-only `dump` and `--selftest` are exposed by this integration build.
-Upstream interpreter/JIT-gate offsets do not match this bridge and their commands are unavailable.
-The rebuilt provider's decoder self-test has 190 passing cases; that is not proof of general live
-attribution. Run the [owned trace fixture](../tests/device/guest_trace_probe.cpp) first and retain
-its current PID, worker TID, counter, guest base and matching `.so`.
-
-```sh
-python tools/live_jit.py --device DEVICE_SERIAL --pid PID --tid WORKER_TID \
-  --address 0xWATCHED --guest-base 0xGUEST_BASE --guest-elf /path/to/matching.so \
-  --tracer /path/to/build/htrace --hits 16 --seconds 10 --output /new/capture/directory
-```
-
-The CLI returns nonzero if no pair meets the acceptance checks. Inspect `capture.json` and
-`trace.log`; an unresolved event is useful diagnostic evidence, not a successful mapping.
+Only scoped wtrace, read-only dump and self-tests are exposed by the provider build. Unvalidated
+upstream interpreter/JIT-gate patch commands remain unavailable. For real apps use a current PID/TID,
+watched address, guest base and matching ELF with `tools/live_jit.py --help`. A nonzero result means
+no observation met its checks; review rejection reasons rather than promoting uncertain candidates.

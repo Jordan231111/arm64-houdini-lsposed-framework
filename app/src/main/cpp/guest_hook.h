@@ -5,6 +5,19 @@
 #include <string>
 
 namespace guest {
+struct HookResult;
+struct PointerHook {
+    std::atomic<void*> original{};
+    std::atomic<bool> active{};
+    std::uintptr_t slot{},before{},replacement{};
+};
+// For a reviewed pointer-sized DATA slot and exact function ABI. The owner
+// retains the slot image, original target and replacement for every live call.
+// Restoring the slot does not reclaim saved pointers or establish quiescence.
+HookResult install_pointer(PointerHook&,std::uintptr_t image_base,std::uintptr_t slot,
+                           std::uintptr_t replacement,std::uintptr_t expected);
+HookResult remove_pointer(PointerHook&);
+bool release_pointer_quiescent(PointerHook&);
 // One owner per address in this backend instance; no shared proxy chain. Keep both images resident and
 // serialize their lifetime against install/remove. Call-original storage survives
 // removal and must not be freed while a proxy or cached original can still run.

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -9,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 namespace il2cpp {
@@ -99,6 +102,12 @@ struct State {
     std::mutex release_mutex;
     std::list<Handle> deferred;
     std::atomic<bool> pending_release{false};
+    std::unordered_set<std::uintptr_t> owned_handles;
+    std::mutex admission_mutex;
+    std::condition_variable calls_drained;
+    std::size_t active_calls{};
+    bool draining{};
+    std::atomic<bool> allow_retired_detach{false};
 };
 
 struct Class { void* handle{}; std::shared_ptr<State> state; std::uint64_t generation{}; };
@@ -109,6 +118,11 @@ struct PointerLayout {
     std::vector<std::size_t> slots;
     std::shared_ptr<State> state;
     std::uint64_t generation{};
+};
+struct LifetimeStatus {
+    std::uint64_t generation{};
+    std::size_t active_calls{},owned_roots{};
+    bool accepting{},draining{};
 };
 
 class ThreadScope {
@@ -124,6 +138,10 @@ private:
     void* owned_{};
     std::uint64_t generation_{};
     bool attached_{};
+    bool leased_{};
+    ThreadScope* previous_{};
+    void release_lease() noexcept;
+    static thread_local ThreadScope* current_;
 };
 
 // A root preserves memory, not a Unity object's scene/lifecycle validity.
@@ -182,6 +200,12 @@ public:
     // integration that has established initialization. Not inferred from library mapping.
     void confirm_initialized();
     void invalidate();
+    // Before a controlled engine teardown or observer rebind: close admission,
+    // drain attached calls and free this lifetime's roots while the VM is alive.
+    // Timeout/failure keeps admission closed and prevents bind; keep the VM alive
+    // and retry. Never call from an admitted scope on this thread.
+    Result<bool> retire_and_drain(std::chrono::milliseconds timeout = std::chrono::seconds(5));
+    LifetimeStatus lifetime_status() const;
     bool ready() const;
     const Api& api() const { return state_->api; }
     ThreadScope attach() const { return ThreadScope(state_); }
@@ -235,6 +259,7 @@ public:
 private:
     std::shared_ptr<State> state_ = std::make_shared<State>();
     std::mutex bind_mutex_; // Serialize API table writers. Retirement never waits on a resolver.
+    std::mutex retire_mutex_;
     bool valid(Class value) const;
     bool type_matches(const void* type, const char* expected) const;
     Result<bool> check_field(Field field, void* receiver, bool write) const;

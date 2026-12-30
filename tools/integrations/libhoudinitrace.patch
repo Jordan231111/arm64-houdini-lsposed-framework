@@ -17,6 +17,44 @@ index f6026d7..c435fa3 100644
 -    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/htrace)
 +    target_include_directories(test_ds PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/un3)
  endif()
+diff --git a/include/un3/houdini.hpp b/include/un3/houdini.hpp
+index 19ff36a..cb9ae55 100644
+--- a/include/un3/houdini.hpp
++++ b/include/un3/houdini.hpp
+@@ -24,3 +24,4 @@ enum class PcResolution {
+     InterpFaultMatch, // instruccion ARM unica cubre el acceso host del interprete
+-    Fallback      // se reporto la cabecera del bloque sin certeza
++    Fallback,     // se reporto la cabecera del bloque sin certeza
++    InterpVerified
+ };
+@@ -38,2 +39,3 @@ struct JitMemOp {
+     int  base_reg   = -1;     // registro base x86
++    int  index_reg  = -1;
+ };
+@@ -204,2 +206,7 @@ struct Arm64HitInfo {
+     std::vector<JitMemOp> jit_ops;     // todos los operandos de memoria del chunk
++    uint64_t marker_segment_start{},marker_segment_end{};
++    uint64_t record_address{},record_guest_entry{},record_host_entry{};
++    uint8_t record_bytes[32]{};
++    std::vector<std::pair<uint64_t,uint64_t>> immutable_pointers;
++    uint64_t interpreter_base{},interpreter_site{};
+ };
+@@ -310,2 +317,15 @@ public:
+     void pair_jit_with_guest(Arm64HitInfo& hit) const;
++    bool recover_lazy_link(const user_regs_struct& regs,const Arm64State& saved,
++                           const Arm64HitInfo& hit,uint64_t& link);
++    static bool recover_link_bytes(csh decoder,const uint8_t* code,size_t size,uint64_t head,
++                                   uint64_t fault,uint64_t guest_pc,const user_regs_struct& regs,
++                                   uint64_t& link);
++    static bool marker_segment_bytes(csh decoder,const uint8_t* code,size_t size,uint64_t head,
++                                     uint64_t fault,uint64_t guest_pc,uint64_t& begin,uint64_t& end);
++    bool slice_to_pc_marker(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit);
++    bool translation_record(uint64_t host_entry,Arm64HitInfo& hit) const;
++    bool scan_static_block(uint64_t guest_entry,Arm64HitInfo& hit) const;
++    bool interpreted_integer64(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit);
++    static bool instruction_boundary_bytes(csh decoder,const uint8_t* code,size_t size,
++                                           uint64_t entry,uint64_t resume,uint64_t& address);
+ 
 diff --git a/include/un3/wtrace.hpp b/include/un3/wtrace.hpp
 index eedad32..cbb9432 100644
 --- a/include/un3/wtrace.hpp
@@ -36,6 +74,498 @@ index 172246f..fcfaebb 100644
 +#include "un3/cmds.hpp"
 +#include "un3/maps.hpp"
  
+diff --git a/src/houdini.cpp b/src/houdini.cpp
+index 9e62027..5851d34 100644
+--- a/src/houdini.cpp
++++ b/src/houdini.cpp
+@@ -7,2 +7,4 @@
+ #include <set>
++#include <map>
++#include <deque>
+ 
+@@ -33,2 +35,3 @@ const char* pc_resolution_name(PcResolution r) {
+         case PcResolution::Fallback:    return "FALLBACK (cabecera de bloque, sin certeza)";
++        case PcResolution::InterpVerified: return "INTERPRETER-VERIFIED (profiled memory helper and predecessor PC)";
+         default:                        return "NONE";
+@@ -189,2 +192,45 @@ bool HoudiniInspector::read_guest_state(const user_regs_struct& regs, Arm64State
+ 
++bool HoudiniInspector::interpreted_integer64(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit) {
++    if(hit.in_jit||hit.host_kind!=MemKind::HoudiniLib||saved.pc<4) return false;
++    const auto* module=maps_.module_at(regs.rip);
++    if(!module||module->path().find("/libhoudini.so")==std::string::npos) return false;
++    const auto relative=regs.rip-module->load_bias();
++    const bool write=relative==0x132137;
++    if(!write&&relative!=0x1102c2) return false;
++    const uint64_t site=write?0x132134:0x1102bf;
++    const uint8_t expected_read[]{0x4d,0x8b,0x36},expected_write[]{0x4d,0x89,0x37};
++    uint8_t native[3]{};
++    if(!maps_.read_bytes(module->load_bias()+site,native,3)||std::memcmp(native,write?expected_write:expected_read,3)) return false;
++    Arm64State context;
++    if(!try_read_context(regs.r13,context)||context.pc!=saved.pc||std::memcmp(context.x,saved.x,sizeof(saved.x))) return false;
++    const auto guest_pc=saved.pc-4;
++    if(!maps_.is_arm64_code(guest_pc)) return false;
++    uint32_t word{};
++    if(!maps_.read_value(guest_pc,word)) return false;
++    // Ordinary integer 64-bit loads/stores. Pair, SIMD, atomic and authenticated
++    // operations have different helper/value semantics and are not accepted.
++    const bool ordinary=(word&0xff800000U)==0xf9000000U||(word&0xff200000U)==0xf8000000U||
++        (word&0xff200c00U)==0xf8200800U;
++    if(!ordinary) return false;
++    auto instruction=saved; instruction.pc=guest_pc;
++    bool guest_write{}; uint64_t address{}; uint32_t size{}; int base{};
++    if(!decode_mem_operand(word,instruction,guest_write,address,size,&base)||guest_write!=write||size!=8||
++       address!=hit.access_addr||hit.access_size!=8) return false;
++    uint64_t value{};
++    if(!maps_.read_value(address,value)||value!=regs.r14) return false;
++    if(write) {
++        const unsigned source=word&31;
++        if(address!=regs.r15||value!=(source==31?0:saved.x[source])) return false;
++    }
++    hit.resolved=true; hit.resolution=PcResolution::InterpVerified;
++    hit.exact_pc=guest_pc; std::memcpy(hit.exact_bytes,&word,4); hit.exact_is_write=write;
++    hit.exact_base_reg=base; hit.access_size=8;
++    std::string text; disasm_one(word,guest_pc,text,hit.exact_mnemonic,hit.exact_op_str);
++    hit.exact_location=maps_.resolve_host(guest_pc);
++    hit.jit_fault_addr=module->load_bias()+site; hit.jit_fault_op.len=3;
++    hit.interpreter_base=module->load_bias(); hit.interpreter_site=site;
++    hit.jit_note="Pinned integer64 interpreter helper, matching context, predecessor PC, address and transferred value";
++    return true;
++}
++
+ // ============================================================================
+@@ -446,2 +492,3 @@ bool HoudiniInspector::decode_mem_operand(uint32_t insn, const Arm64State& st,
+ bool HoudiniInspector::is_terminator(uint32_t insn) {
++    if ((insn & 0xff000000u) == 0xd4000000u) return true; // exceptions, including SVC/BRK
+     // B / BL
+@@ -519,3 +566,4 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+         bool w = false; uint64_t a = 0; uint32_t sz = 0; int breg = -1;
+-        if (decode_mem_operand(insn, state, w, a, sz, &breg)) {
++        Arm64State at_instruction=state; at_instruction.pc=pc;
++        if (decode_mem_operand(insn, at_instruction, w, a, sz, &breg)) {
+             rec.has_mem = true;
+@@ -589,2 +637,94 @@ bool HoudiniInspector::scan_basic_block(uint64_t block_start, const Arm64State&
+ 
++static int arm_gpr_index(csh decoder,unsigned reg) {
++    const char* name=cs_reg_name(decoder,reg);
++    if(!name) return -1;
++    if(!std::strcmp(name,"sp")||!std::strcmp(name,"wsp")) return 31;
++    if(!std::strcmp(name,"fp")) return 29;
++    if(!std::strcmp(name,"lr")) return 30;
++    if((name[0]=='x'||name[0]=='w')&&name[1]>='0'&&name[1]<='9') {
++        const int number=std::atoi(name+1); if(number<31) return number;
++    }
++    return -1;
++}
++bool HoudiniInspector::scan_static_block(uint64_t guest_entry,Arm64HitInfo& hit) const {
++    if(!cs_arm64_||!maps_.is_arm64_code(guest_entry)) return false;
++    Arm64State values{}; bool known[32]{};
++    std::vector<Arm64Insn> instructions;
++    std::vector<std::pair<uint64_t,uint64_t>> pointers;
++    bool complete=false;
++    for(unsigned index=0;index<128;++index) {
++        const auto pc=guest_entry+index*4;
++        uint32_t word{};
++        if(!maps_.read_value(pc,word)) return false;
++        cs_insn* decoded=nullptr;
++        if(cs_disasm(cs_arm64_,reinterpret_cast<const uint8_t*>(&word),4,pc,1,&decoded)!=1) return false;
++        bool memory=false,addresses_known=true;
++        const auto& detail=decoded->detail->aarch64;
++        for(unsigned j=0;j<detail.op_count;++j) {
++            const auto& operand=detail.operands[j];
++            if(operand.type!=AARCH64_OP_MEM) continue;
++            memory=true;
++            for(auto reg:{operand.mem.base,operand.mem.index}) {
++                const auto r=arm_gpr_index(cs_arm64_,reg);
++                if(r>=0&&!known[r]) addresses_known=false;
++            }
++        }
++        values.pc=pc;
++        Arm64Insn instruction;
++        instruction.pc=pc; std::memcpy(instruction.bytes,&word,4);
++        disasm_one(word,pc,instruction.text,instruction.mnemonic,instruction.op_str);
++        instruction.has_mem=decode_mem_operand(word,values,instruction.is_write,instruction.mem_addr,
++                                                instruction.mem_size,&instruction.base_reg);
++        const bool literal=(word&0x3b000000U)==0x18000000U;
++        if((memory&&!instruction.has_mem)||(instruction.has_mem&&!literal&&!addresses_known)||
++           ((word&0xff000000U)==0xd5000000U&&word!=0xd503201fU)) {
++            cs_free(decoded,1); return false;
++        }
++        const auto prior=values;
++        bool previous[32]; std::memcpy(previous,known,sizeof(known));
++        cs_regs reads{},writes{}; uint8_t nr{},nw{};
++        if(cs_regs_access(cs_arm64_,decoded,reads,&nr,writes,&nw)!=CS_ERR_OK) { cs_free(decoded,1); return false; }
++        for(unsigned j=0;j<nw;++j) { const int reg=arm_gpr_index(cs_arm64_,writes[j]); if(reg>=0) known[reg]=false; }
++        cs_free(decoded,1);
++        const unsigned rd=word&31,rn=(word>>5)&31;
++        if((word&0x9f000000U)==0x90000000U&&rd<31) {
++            const auto imm=((word>>29)&3U)|(((word>>5)&0x7ffffU)<<2);
++            values.x[rd]=(pc&~uint64_t(4095))+static_cast<uint64_t>(sign_extend(imm,21)*4096);
++            known[rd]=true;
++        } else if((word&0x9f000000U)==0x10000000U&&rd<31) {
++            const auto imm=((word>>29)&3U)|(((word>>5)&0x7ffffU)<<2);
++            values.x[rd]=pc+static_cast<uint64_t>(sign_extend(imm,21)); known[rd]=true;
++        } else if((word&0x9f000000U)==0x91000000U&&rd<31&&rn<31&&previous[rn]) {
++            const uint64_t immediate=((word>>10)&0xfffU)<<(((word>>22)&1U)?12:0);
++            values.x[rd]=((word>>30)&1U)?prior.x[rn]-immediate:prior.x[rn]+immediate;
++            known[rd]=true;
++        } else if((word&0xffe0ffe0U)==0xaa0003e0U&&rd<31) {
++            const unsigned source=(word>>16)&31;
++            if(source<31&&previous[source]) { values.x[rd]=prior.x[source]; known[rd]=true; }
++        } else if(rd<31&&instruction.has_mem&&!instruction.is_write&&instruction.mem_size==8&&
++                  ((word&0xffc00000U)==0xf9400000U||(word&0xff000000U)==0x58000000U)) {
++            const auto* mapping=maps_.find(instruction.mem_addr);
++            if(mapping&&mapping->perms.find('r')!=std::string::npos&&mapping->perms.find('w')==std::string::npos&&
++               instruction.mem_addr<=UINT64_MAX-8&&instruction.mem_addr+8<=mapping->end) {
++                uint64_t pointer{};
++                if(!maps_.read_value(instruction.mem_addr,pointer)) return false;
++                values.x[rd]=pointer; known[rd]=true;
++                pointers.emplace_back(instruction.mem_addr,pointer);
++            }
++        }
++        instruction.terminator=is_terminator(word);
++        instructions.push_back(instruction);
++        if(instruction.terminator) { complete=true; break; }
++    }
++    if(!complete||instructions.empty()) return false;
++    for(const auto& pointer:pointers) {
++        uint64_t current{};
++        if(!maps_.read_value(pointer.first,current)||current!=pointer.second) return false;
++    }
++    hit.block=std::move(instructions); hit.block_start=guest_entry; hit.block_end=hit.block.back().pc+4;
++    hit.immutable_pointers=std::move(pointers); hit.resolved=false; hit.resolution=PcResolution::None;
++    hit.jit_note+=" | reciprocal-record entry and complete PC-relative address dataflow";
++    return true;
++}
++
+ bool HoudiniInspector::scan_guest_window(uint64_t center, const Arm64State& state,
+@@ -713,2 +853,28 @@ static const uint8_t kJitPrologue[6] = {0xC7, 0x85, 0x30, 0x0B, 0x00, 0x00};
+ 
++bool HoudiniInspector::translation_record(uint64_t host_entry,Arm64HitInfo& hit) const {
++    uint8_t prologue[10]{};
++    if(!maps_.read_bytes(host_entry,prologue,sizeof(prologue))||std::memcmp(prologue,kJitPrologue,6)) return false;
++    const uint32_t relative=load32le(prologue+6);
++    if(!relative||relative==0x12345678) return false;
++    uint64_t base{};
++    for(const auto& module:maps_.modules()) {
++        const auto& path=module.path();
++        if(path.size()>=10&&path.compare(path.size()-10,10,"/libtcb.so")==0) {
++            if(base&&base!=module.load_bias()) return false;
++            base=module.load_bias();
++        }
++    }
++    if(!base||relative>UINT64_MAX-base) return false;
++    const uint64_t address=base+relative;
++    uint8_t first[32]{},second[32]{};
++    if(!maps_.read_bytes(address,first,sizeof(first))) return false;
++    uint64_t guest{},host{};
++    std::memcpy(&guest,first+8,8); std::memcpy(&host,first+16,8);
++    if(host!=host_entry||!maps_.is_arm64_code(guest)||(guest&3)) return false;
++    if(!maps_.read_bytes(address,second,sizeof(second))||std::memcmp(first,second,sizeof(first))) return false;
++    hit.record_address=address; hit.record_guest_entry=guest; hit.record_host_entry=host;
++    std::memcpy(hit.record_bytes,first,sizeof(first));
++    return true;
++}
++
+ // Valor de un registro x86_64 a partir del enum de Capstone.
+@@ -737,2 +903,201 @@ static bool x86_reg_value(x86_reg r, const user_regs_struct& g, uint64_t& out) {
+ 
++static x86_reg whole_gpr(x86_reg reg) {
++    switch(reg) {
++#define GPR4(R,E,W,L) case X86_REG_##R: case X86_REG_##E: case X86_REG_##W: case X86_REG_##L: return X86_REG_##R;
++        GPR4(RAX,EAX,AX,AL) GPR4(RBX,EBX,BX,BL) GPR4(RCX,ECX,CX,CL) GPR4(RDX,EDX,DX,DL)
++        GPR4(RSI,ESI,SI,SIL) GPR4(RDI,EDI,DI,DIL) GPR4(RBP,EBP,BP,BPL) GPR4(RSP,ESP,SP,SPL)
++        GPR4(R8,R8D,R8W,R8B) GPR4(R9,R9D,R9W,R9B) GPR4(R10,R10D,R10W,R10B) GPR4(R11,R11D,R11W,R11B)
++        GPR4(R12,R12D,R12W,R12B) GPR4(R13,R13D,R13W,R13B) GPR4(R14,R14D,R14W,R14B) GPR4(R15,R15D,R15W,R15B)
++#undef GPR4
++        case X86_REG_AH:return X86_REG_RAX;
++        case X86_REG_BH:return X86_REG_RBX;
++        case X86_REG_CH:return X86_REG_RCX;
++        case X86_REG_DH:return X86_REG_RDX;
++        default:return X86_REG_INVALID;
++    }
++}
++static bool context_slot(const cs_x86_op& operand,int64_t displacement) {
++    return operand.type==X86_OP_MEM&&operand.size==8&&operand.mem.base==X86_REG_RBP&&
++           operand.mem.index==X86_REG_INVALID&&operand.mem.disp==displacement;
++}
++static bool writes_gpr(csh decoder,const cs_insn* instruction,x86_reg reg) {
++    cs_regs reads{},writes{}; uint8_t read_count{},write_count{};
++    if(cs_regs_access(decoder,instruction,reads,&read_count,writes,&write_count)!=CS_ERR_OK) return true;
++    for(unsigned i=0;i<write_count;++i) if(whole_gpr(static_cast<x86_reg>(writes[i]))==reg) return true;
++    return false;
++}
++bool HoudiniInspector::recover_link_bytes(csh decoder,const uint8_t* code,size_t size,uint64_t head,
++                                        uint64_t fault,uint64_t guest_pc,const user_regs_struct& regs,uint64_t& link) {
++    if(!decoder||!code||size<16||size>4096||fault<head||fault-head>=size||guest_pc>UINT64_MAX-4) return false;
++    std::map<x86_reg,uint64_t> constants;
++    bool pc_marker=false;
++    uint64_t cursor=head,next{};
++    for(unsigned count=0;count<256&&cursor<=fault;++count) {
++        cs_insn* instruction=nullptr;
++        if(cursor-head>=size||cs_disasm(decoder,code+(cursor-head),size-(cursor-head),cursor,1,&instruction)!=1) return false;
++        const auto& x=instruction->detail->x86;
++        bool assigned=false; x86_reg destination=X86_REG_INVALID; uint64_t constant{};
++        if((instruction->id==X86_INS_MOV||instruction->id==X86_INS_MOVABS)&&x.op_count==2) {
++            if(x.operands[0].type==X86_OP_REG&&x.operands[0].size==8) {
++                destination=static_cast<x86_reg>(x.operands[0].reg);
++                if(x.operands[1].type==X86_OP_IMM) { assigned=true; constant=x.operands[1].imm; }
++                else if(x.operands[1].type==X86_OP_REG&&constants.count(static_cast<x86_reg>(x.operands[1].reg))) {
++                    assigned=true; constant=constants.at(static_cast<x86_reg>(x.operands[1].reg));
++                }
++            }
++            if(context_slot(x.operands[0],0x170)) {
++                pc_marker=x.operands[1].type==X86_OP_REG&&constants.count(static_cast<x86_reg>(x.operands[1].reg))&&
++                    constants.at(static_cast<x86_reg>(x.operands[1].reg))==guest_pc;
++            }
++        }
++        for(auto it=constants.begin();it!=constants.end();) {
++            if(writes_gpr(decoder,instruction,it->first)) it=constants.erase(it); else ++it;
++        }
++        if(assigned) constants[destination]=constant;
++        const bool transfer=cs_insn_group(decoder,instruction,CS_GRP_JUMP)||
++            cs_insn_group(decoder,instruction,CS_GRP_CALL)||cs_insn_group(decoder,instruction,CS_GRP_RET);
++        next=cursor+instruction->size;
++        cs_free(instruction,1);
++        if(transfer) return false; // Only an observed straight-line dominating prefix.
++        if(cursor==fault) break;
++        cursor=next;
++    }
++    if(cursor!=fault||!pc_marker) return false;
++    std::set<x86_reg> proved;
++    for(const auto& [candidate,value]:constants) {
++        uint64_t live{};
++        if(value!=guest_pc+4||!x86_reg_value(candidate,regs,live)||live!=value) continue;
++        std::deque<uint64_t> pending{next}; std::set<uint64_t> seen;
++        for(unsigned count=0;!pending.empty()&&count<256;++count) {
++            const auto pc=pending.front(); pending.pop_front();
++            if(pc<head||pc-head>=size||!seen.insert(pc).second) continue;
++            cs_insn* instruction=nullptr;
++            if(cs_disasm(decoder,code+(pc-head),size-(pc-head),pc,1,&instruction)!=1) continue;
++            const auto& x=instruction->detail->x86;
++            bool saved=false,other_link_write=false;
++            if((instruction->id==X86_INS_MOV||instruction->id==X86_INS_MOVABS)&&x.op_count==2&&context_slot(x.operands[0],0x160)) {
++                saved=x.operands[1].type==X86_OP_REG&&x.operands[1].reg==candidate;
++                other_link_write=!saved;
++            }
++            if(saved) proved.insert(candidate);
++            const bool clobbered=writes_gpr(decoder,instruction,candidate)||other_link_write;
++            if(!saved&&!clobbered&&!cs_insn_group(decoder,instruction,CS_GRP_CALL)&&!cs_insn_group(decoder,instruction,CS_GRP_RET)) {
++                if(cs_insn_group(decoder,instruction,CS_GRP_JUMP)) {
++                    if(x.op_count==1&&x.operands[0].type==X86_OP_IMM) pending.push_back(x.operands[0].imm);
++                    if(instruction->id!=X86_INS_JMP) pending.push_back(pc+instruction->size);
++                } else pending.push_back(pc+instruction->size);
++            }
++            cs_free(instruction,1);
++        }
++    }
++    if(proved.size()!=1) return false;
++    link=guest_pc+4;
++    return true;
++}
++bool HoudiniInspector::recover_lazy_link(const user_regs_struct& regs,const Arm64State& saved,
++                                        const Arm64HitInfo& hit,uint64_t& link) {
++    if(!hit.jit_block_found||!hit.jit_fault_addr||hit.jit_block_end<=hit.jit_block_start) return false;
++    Arm64State validated;
++    if(!try_read_context(regs.rbp+0x70,validated)||validated.pc!=saved.pc||validated.sp!=saved.sp||
++       std::memcmp(validated.x,saved.x,sizeof(saved.x))) return false;
++    const auto length=std::min<uint64_t>(4096,hit.jit_block_end-hit.jit_block_start);
++    std::vector<uint8_t> before(length),after(length);
++    if(!maps_.read_bytes(hit.jit_block_start,before.data(),length)) return false;
++    if(!recover_link_bytes(cs_x86_,before.data(),before.size(),hit.jit_block_start,hit.jit_fault_addr,saved.pc,regs,link)) return false;
++    return maps_.read_bytes(hit.jit_block_start,after.data(),length)&&before==after;
++}
++
++bool HoudiniInspector::marker_segment_bytes(csh decoder,const uint8_t* code,size_t size,uint64_t head,
++                                          uint64_t fault,uint64_t guest_pc,uint64_t& begin,uint64_t& end) {
++    if(!decoder||!code||size<16||size>16384||fault<head||fault-head>=size) return false;
++    std::map<x86_reg,uint64_t> constants;
++    uint64_t cursor=head,marker{},next{};
++    std::vector<uint64_t> branch_targets;
++    for(unsigned count=0;count<1024&&cursor<=fault;++count) {
++        cs_insn* instruction=nullptr;
++        if(cursor-head>=size||cs_disasm(decoder,code+(cursor-head),size-(cursor-head),cursor,1,&instruction)!=1) return false;
++        const auto& x=instruction->detail->x86;
++        next=cursor+instruction->size;
++        bool assigned=false; x86_reg destination=X86_REG_INVALID; uint64_t value{};
++        if((instruction->id==X86_INS_MOV||instruction->id==X86_INS_MOVABS)&&x.op_count==2) {
++            if(x.operands[0].type==X86_OP_REG&&x.operands[0].size==8) {
++                destination=static_cast<x86_reg>(x.operands[0].reg);
++                if(x.operands[1].type==X86_OP_IMM) { assigned=true; value=x.operands[1].imm; }
++                else if(x.operands[1].type==X86_OP_REG&&constants.count(static_cast<x86_reg>(x.operands[1].reg))) {
++                    assigned=true; value=constants.at(static_cast<x86_reg>(x.operands[1].reg));
++                }
++            }
++            if(context_slot(x.operands[0],0x170)) {
++                marker=x.operands[1].type==X86_OP_REG&&constants.count(static_cast<x86_reg>(x.operands[1].reg))&&
++                    constants.at(static_cast<x86_reg>(x.operands[1].reg))==guest_pc?next:0;
++            }
++        }
++        for(auto it=constants.begin();it!=constants.end();) {
++            if(writes_gpr(decoder,instruction,it->first)) it=constants.erase(it); else ++it;
++        }
++        if(assigned) constants[destination]=value;
++        if(cs_insn_group(decoder,instruction,CS_GRP_JUMP)||cs_insn_group(decoder,instruction,CS_GRP_CALL)||
++           cs_insn_group(decoder,instruction,CS_GRP_RET)) {
++            marker=0; constants.clear();
++            if(x.op_count==1&&x.operands[0].type==X86_OP_IMM) branch_targets.push_back(x.operands[0].imm);
++        }
++        cs_free(instruction,1);
++        if(cursor==fault) break;
++        cursor=next;
++    }
++    if(cursor!=fault||!marker||marker>fault) return false;
++    for(auto target:branch_targets) if(target>=marker&&target<=fault) return false;
++    begin=marker; cursor=next;
++    for(unsigned count=0;count<1024&&cursor-head<size;++count) {
++        cs_insn* instruction=nullptr;
++        if(cs_disasm(decoder,code+(cursor-head),size-(cursor-head),cursor,1,&instruction)!=1) return false;
++        const auto& x=instruction->detail->x86;
++        const bool boundary=(x.op_count>0&&context_slot(x.operands[0],0x170)&&(x.operands[0].access&CS_AC_WRITE))||
++            cs_insn_group(decoder,instruction,CS_GRP_JUMP)||cs_insn_group(decoder,instruction,CS_GRP_CALL)||
++            cs_insn_group(decoder,instruction,CS_GRP_RET);
++        next=cursor+instruction->size; cs_free(instruction,1);
++        if(boundary) { end=cursor; return end>fault; }
++        cursor=next;
++    }
++    return false;
++}
++bool HoudiniInspector::slice_to_pc_marker(const user_regs_struct& regs,const Arm64State& saved,Arm64HitInfo& hit) {
++    if(!hit.jit_block_found||hit.jit_block_end<=hit.jit_block_start) return false;
++    Arm64State context;
++    if(!try_read_context(regs.rbp+0x70,context)||context.pc!=saved.pc||context.sp!=saved.sp||
++       std::memcmp(context.x,saved.x,sizeof(saved.x))) return false;
++    const auto length=std::min<uint64_t>(16384,hit.jit_block_end-hit.jit_block_start);
++    std::vector<uint8_t> bytes(length),after(length);
++    if(!maps_.read_bytes(hit.jit_block_start,bytes.data(),length)) return false;
++    uint64_t begin{},end{};
++    if(!marker_segment_bytes(cs_x86_,bytes.data(),bytes.size(),hit.jit_block_start,hit.jit_fault_addr,saved.pc,begin,end)) return false;
++    std::vector<JitMemOp> ops;
++    for(const auto& op:hit.jit_ops) if(op.addr>=begin&&op.addr<end) ops.push_back(op);
++    int ordinal=-1,count=0;
++    for(const auto& op:ops) {
++        if(!op.size_known||!op.size) continue;
++        if(hit.access_addr>=op.ea+op.size||op.ea>=hit.access_addr+hit.access_size) continue;
++        // Using one sampled base value for the whole segment is valid only if
++        // none of its candidate address registers is changed in that segment.
++        uint64_t cursor=begin;
++        while(cursor<end) {
++            cs_insn* instruction=nullptr;
++            if(cs_disasm(cs_x86_,bytes.data()+(cursor-hit.jit_block_start),length-(cursor-hit.jit_block_start),cursor,1,&instruction)!=1) return false;
++            const auto base=whole_gpr(static_cast<x86_reg>(op.base_reg));
++            const auto index=whole_gpr(static_cast<x86_reg>(op.index_reg));
++            const bool changed=(base!=X86_REG_INVALID&&writes_gpr(cs_x86_,instruction,base))||
++                (index!=X86_REG_INVALID&&writes_gpr(cs_x86_,instruction,index));
++            cursor+=instruction->size; cs_free(instruction,1);
++            if(changed) return false;
++        }
++        if(op.addr==hit.jit_fault_addr) ordinal=count;
++        ++count;
++    }
++    if(ordinal<0||!maps_.read_bytes(hit.jit_block_start,after.data(),length)||bytes!=after) return false;
++    hit.jit_ops=std::move(ops); hit.jit_ordinal=ordinal; hit.jit_hit_count=count;
++    hit.marker_segment_start=begin; hit.marker_segment_end=end;
++    hit.jit_note+=" | exact CpuContext PC-marker segment with stable sampled bases";
++    return true;
++}
++
+ // ¿La instruccion x86 escribe en su operando de memoria?
+@@ -899,2 +1264,27 @@ std::string HoudiniInspector::disasm_x86_bytes(const uint8_t* data, size_t size,
+ // memoria que solape el rango vigilado.
++bool HoudiniInspector::instruction_boundary_bytes(csh decoder,const uint8_t* code,size_t size,
++                                                  uint64_t entry,uint64_t resume,uint64_t& address) {
++    if(!decoder||!code||!size||size>65536||resume<=entry||resume-entry>size) return false;
++    std::deque<uint64_t> pending{entry}; std::set<uint64_t> seen,endings;
++    for(unsigned count=0;!pending.empty()&&count<4096;++count) {
++        const auto pc=pending.front(); pending.pop_front();
++        if(pc<entry||pc-entry>=size||!seen.insert(pc).second) continue;
++        cs_insn* insn=nullptr;
++        if(cs_disasm(decoder,code+(pc-entry),size-(pc-entry),pc,1,&insn)!=1) continue;
++        const auto next=pc+insn->size;
++        if(next==resume) endings.insert(pc);
++        if(pc<resume) {
++            const auto& x=insn->detail->x86;
++            if(cs_insn_group(decoder,insn,CS_GRP_JUMP)) {
++                if(x.op_count==1&&x.operands[0].type==X86_OP_IMM) pending.push_back(x.operands[0].imm);
++                if(insn->id!=X86_INS_JMP) pending.push_back(next);
++            } else if(!cs_insn_group(decoder,insn,CS_GRP_RET)&&!cs_insn_group(decoder,insn,CS_GRP_INT)&&
++                      !cs_insn_group(decoder,insn,CS_GRP_IRET)) pending.push_back(next);
++        }
++        cs_free(insn,1);
++    }
++    if(endings.size()!=1) return false;
++    address=*endings.begin(); return true;
++}
++
+ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_struct& regs,
+@@ -904,15 +1294,38 @@ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_stru
+     if (cs_x86_ == 0) return false;
++    if(trap_rip<32768) return false;
+     if (watched_len == 0) watched_len = 1;
+ 
++    uint64_t canonical{};
++    if(maps_.kind_of(trap_rip)==MemKind::JitCache||maps_.kind_of(trap_rip)==MemKind::JitStub) {
++        std::vector<uint8_t> code(32768);
++        if(maps_.read_bytes(trap_rip-code.size(),code.data(),code.size())) {
++            for(size_t offset=code.size()-10;;--offset) {
++                if(std::memcmp(code.data()+offset,kJitPrologue,6)==0) {
++                    const auto entry=trap_rip-code.size()+offset;
++                    Arm64HitInfo record;
++                    if(translation_record(entry,record)&&instruction_boundary_bytes(cs_x86_,code.data()+offset,
++                            code.size()-offset,entry,trap_rip,canonical)) break;
++                }
++                if(offset==0) break;
++            }
++        }
++        if(!canonical) {
++            if(tried) *tried+="No unique instruction boundary from a reciprocal JIT entry; ";
++            return false;
++        }
++    }
++
+     uint8_t win[16];
+-    uint64_t win_start = trap_rip - 16;
+-    if (!maps_.read_bytes(win_start, win, 16)) {
++    uint8_t available=16;
++    if (!maps_.read_bytes(trap_rip-16, win, 16)) {
+         if (!maps_.read_bytes(trap_rip - 4, win + 12, 4)) return false;
+-        win_start = trap_rip - 4;
++        available=4;
+     }
+ 
+-    for (uint8_t len = 1; len <= 15; ++len) {
++    unsigned matches=0;
++    for (uint8_t len = 1; len <= 15&&len<=available; ++len) {
++        if(canonical&&trap_rip-len!=canonical) continue;
+         const uint8_t* p = win + (16 - len);
+         cs_insn* insn = nullptr;
+-        size_t n = cs_disasm(cs_x86_, p, len, win_start + (16 - len), 1, &insn);
++        size_t n = cs_disasm(cs_x86_, p, len, trap_rip-len, 1, &insn);
+         if (n == 0 || !insn) continue;
+@@ -967,5 +1380,6 @@ bool HoudiniInspector::locate_fault_insn(uint64_t trap_rip, const user_regs_stru
+         cs_free(insn, n);
+-        return true;
++        ++matches;
+     }
+-    return false;
++    if(matches!=1) { out=X86FaultInsn{}; return false; }
++    return true;
+ }
+@@ -1082,5 +1496,6 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+         uint64_t cand = back_base + i;
+-        if (cand & 0xF) continue;                       // solo limites de 16 bytes
+         if (cand >= fault_addr) break;                  // ya estamos por encima
+         if (std::memcmp(&back[i], kJitPrologue, sizeof(kJitPrologue)) != 0) continue;
++        Arm64HitInfo identity;
++        if(!translation_record(cand,identity)) continue;
+         head = cand;
+@@ -1094,2 +1509,3 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+     hit.jit_block_start = head;
++    if(!translation_record(head,hit)) return false;
+ 
+@@ -1135,2 +1551,3 @@ bool HoudiniInspector::analyze_jit_block(const user_regs_struct& regs, uint64_t
+                     op.base_reg = (int)insn->detail->x86.operands[i].mem.base;
++                    op.index_reg = (int)insn->detail->x86.operands[i].mem.index;
+                     break;
 diff --git a/src/main.cpp b/src/main.cpp
 index 8195fb6..27cd42c 100644
 --- a/src/main.cpp
@@ -54,7 +584,7 @@ index 8195fb6..27cd42c 100644
 +    }
      std::setvbuf(stdout, nullptr, _IONBF, 0);
 diff --git a/src/selftest.cpp b/src/selftest.cpp
-index f209abe..775bb12 100644
+index f209abe..192f930 100644
 --- a/src/selftest.cpp
 +++ b/src/selftest.cpp
 @@ -1,3 +1,3 @@
@@ -63,8 +593,49 @@ index f209abe..775bb12 100644
 +﻿#include "un3/selftest.hpp"
 +#include "un3/houdini.hpp"
  #include "corpus_cases.h"
+@@ -7,2 +7,3 @@
+ #include <iostream>
++#include <vector>
+ 
+@@ -63,2 +64,36 @@ int run_selftest() {
+ 
++    csh decoder{};
++    if(cs_open(CS_ARCH_X86,CS_MODE_64,&decoder)==CS_ERR_OK) {
++        cs_option(decoder,CS_OPT_DETAIL,CS_OPT_ON);
++        auto check=[&](bool ok,const char* name) { if(ok) ++pass; else {++fail; std::cout<<"[FAIL] "<<name<<'\n';} };
++        uint64_t boundary{};
++        const std::vector<uint8_t> rex{0x48,0x8b,0x43,0x00};
++        check(HoudiniInspector::instruction_boundary_bytes(decoder,rex.data(),rex.size(),0x1000,0x1004,boundary)&&boundary==0x1000,
++              "Preserve REX.W at a verified instruction boundary");
++        const std::vector<uint8_t> immediate{0xb0,0x48,0x8b,0x43,0x00};
++        check(HoudiniInspector::instruction_boundary_bytes(decoder,immediate.data(),immediate.size(),0x1000,0x1005,boundary)&&boundary==0x1002,
++              "Do not steal 0x48 from the previous instruction's immediate");
++        const std::vector<uint8_t> overlap{0x75,0x01,0x48,0x8b,0x43,0x00};
++        check(!HoudiniInspector::instruction_boundary_bytes(decoder,overlap.data(),overlap.size(),0x1000,0x1006,boundary),
++              "Reject conflicting reachable instruction boundaries");
++        check(!HoudiniInspector::instruction_boundary_bytes(decoder,rex.data(),3,0x1000,0x1004,boundary),"Reject truncated instruction boundary");
++        // movabs rdx,0x2000; mov [rbp+0x170],rdx; load/add/store;
++        // movabs rdx,0x2008; mov [rbp+0x170],rdx; ret.
++        const std::vector<uint8_t> markers{
++            0x48,0xba,0x00,0x20,0,0,0,0,0,0,0x48,0x89,0x95,0x70,0x01,0,0,
++            0x49,0x8b,0x44,0x24,0,0x48,0x8d,0x50,0x01,0x49,0x89,0x54,0x24,0,
++            0x48,0xba,0x08,0x20,0,0,0,0,0,0,0x48,0x89,0x95,0x70,0x01,0,0,0xc3};
++        uint64_t begin{},end{};
++        check(HoudiniInspector::marker_segment_bytes(decoder,markers.data(),markers.size(),0x1000,0x1011,0x2000,begin,end)&&
++              begin==0x1011&&end==0x1029,"PC markers bound the exact access segment");
++        check(!HoudiniInspector::marker_segment_bytes(decoder,markers.data(),markers.size(),0x1000,0x1011,0x2004,begin,end),
++              "Reject a marker for a different saved guest PC");
++        auto clobbered=markers;
++        clobbered.insert(clobbered.begin()+10,{0x31,0xd2});
++        check(!HoudiniInspector::marker_segment_bytes(decoder,clobbered.data(),clobbered.size(),0x1000,0x1013,0x2000,begin,end),
++              "A partial-register write invalidates a marker constant");
++        check(!HoudiniInspector::marker_segment_bytes(decoder,markers.data(),31,0x1000,0x1011,0x2000,begin,end),
++              "Do not invent an absent segment end");
++        cs_close(&decoder);
++    } else { ++fail; }
+     std::cout << "[selftest] pass=" << pass << " fail=" << fail << "\n";
 diff --git a/src/wtrace.cpp b/src/wtrace.cpp
-index a8cf1cb..284f833 100644
+index a8cf1cb..cd529fb 100644
 --- a/src/wtrace.cpp
 +++ b/src/wtrace.cpp
 @@ -70,2 +70,4 @@
@@ -118,8 +689,30 @@ index a8cf1cb..284f833 100644
      Arm64HitInfo hit{};
 +    bool anchored_pair=false;
      hit.host_rip = regs.rip;
-@@ -714,2 +731,49 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+@@ -689,3 +706,5 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+     // Dos caminos, y solo uno de los dos puede dar una respuesta exacta.
+-    if (hit.in_jit) {
++    if (have_g&&insp_.interpreted_integer64(regs,gstate,hit)) {
++        // Complete profiled interpreter evidence; do not replace it with a scan candidate.
++    } else if (hit.in_jit) {
+         // TIER-2: el RIP es x86 emitido. Hay que correlacionar con el ARM, y se
+@@ -714,2 +733,76 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
          }
++        bool marker_segment=false;
++        if(!hit.resolved&&have_g) {
++            Arm64HitInfo segmented=hit;
++            if(insp_.slice_to_pc_marker(regs,gstate,segmented)) {
++                hit=std::move(segmented); marker_segment=true;
++                insp_.pair_jit_with_guest(hit);
++            }
++        }
++        if(!hit.resolved&&hit.record_guest_entry) {
++            Arm64HitInfo from_record=hit;
++            if(insp_.scan_static_block(hit.record_guest_entry,from_record)) {
++                insp_.pair_jit_with_guest(from_record);
++                if(from_record.resolved&&from_record.resolution==PcResolution::JitVerified) hit=std::move(from_record);
++            }
++        }
 +        // Local bridge adaptation: this build can retain the direct BL call site
 +        // while executing the callee's translated chunk. Follow one verified call
 +        // edge only, with matching saved LR and the complete existing 1:1 test.
@@ -130,10 +723,13 @@ index a8cf1cb..284f833 100644
 +                int64_t displacement = call_word & 0x03ffffffU;
 +                if (displacement & 0x02000000) displacement -= 0x04000000;
 +                const uint64_t destination = gstate.pc + displacement * 4;
-+                if (maps_.is_arm64_code(destination) && gstate.x[30] == gstate.pc + 4) {
++                uint64_t live_link=gstate.x[30];
++                const bool recovered=live_link!=gstate.pc+4&&insp_.recover_lazy_link(regs,gstate,hit,live_link);
++                if (maps_.is_arm64_code(destination) && (live_link == gstate.pc + 4 || marker_segment)) {
 +                    Arm64HitInfo trial = hit;
 +                    Arm64State callee = gstate;
 +                    callee.pc = destination;
++                    callee.x[30]=live_link;
 +                    unsigned assigned=0;
 +                    // Replay only adjacent MOV argument setup from saved
 +                    // callee-saved registers. Reject all other reconstruction.
@@ -147,9 +743,18 @@ index a8cf1cb..284f833 100644
 +                        assigned|=1U<<dst;
 +                    }
 +                    insp_.scan_basic_block(destination, callee, ea, false, trial, false);
++                    const bool leaf=!trial.block.empty()&&trial.block.size()<=64&&
++                        trial.block.back().bytes[0]==0xc0&&trial.block.back().bytes[1]==0x03&&
++                        trial.block.back().bytes[2]==0x5f&&trial.block.back().bytes[3]==0xd6;
++                    if(live_link!=gstate.pc+4&&!leaf) {
++                        trial.block.clear();
++                        trial.jit_note+=" | inline segment requires a complete leaf ending in RET X30";
++                    }
 +                    insp_.pair_jit_with_guest(trial);
 +                    if (trial.resolved && trial.resolution == PcResolution::JitVerified) {
-+                        trial.jit_note += " | verified direct-call edge and saved LR";
++                        trial.jit_note += live_link==gstate.pc+4?" | verified direct-call edge and saved LR":
++                            " | verified PC-marked inline leaf, full ordered memory footprint";
++                        if(recovered) trial.jit_note += " | lazy LR recovered from dominating constant and live context-save register";
 +                        hit = std::move(trial);
 +                    } else {
 +                        std::ostringstream why;
@@ -168,15 +773,25 @@ index a8cf1cb..284f833 100644
 +        }
 +        anchored_pair=hit.resolved&&hit.resolution==PcResolution::JitVerified;
          // Houdini's CpuContext.pc can name the adjacent block or call site in
-@@ -975,2 +1039,23 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+@@ -973,3 +1066,38 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
  
+-    report_author(regs.rip, hit, dir_known, is_write);
 +    // Stable machine-readable observations; an unresolved candidate is never
 +    // promoted to a verified pair by the consumer.
-+    const bool verified=anchored_pair&&hit.in_jit && hit.resolved && hit.resolution==PcResolution::JitVerified;
++    const bool verified=(anchored_pair&&hit.in_jit && hit.resolved && hit.resolution==PcResolution::JitVerified)||
++        hit.resolution==PcResolution::InterpVerified;
++    auto reported=hit; reported.resolved=verified;
++    report_author(regs.rip,reported,dir_known,is_write);
 +    std::ostringstream json;
-+    json<<"HTRACE_JSON {\"schema\":1,\"pid\":"<<pid_<<",\"tid\":"<<tid
++    json<<"HTRACE_JSON {\"schema\":2,\"pid\":"<<pid_<<",\"tid\":"<<tid
 +        <<",\"verified\":"<<(verified?"true":"false")
 +        <<",\"resolution\":"<<static_cast<int>(hit.resolution)
++        <<",\"inJit\":"<<(hit.in_jit?"true":"false")<<",\"hostKind\":"<<static_cast<int>(hit.host_kind)
++        <<",\"interpreterBase\":\"0x"<<hx(hit.interpreter_base,16)<<"\",\"interpreterSite\":\"0x"<<hx(hit.interpreter_site,16)<<"\""
++        <<",\"rbp\":\"0x"<<hx(regs.rbp,16)<<"\",\"r13\":\"0x"<<hx(regs.r13,16)<<"\""
++        <<",\"markerBegin\":\"0x"<<hx(hit.marker_segment_start,16)<<"\",\"markerEnd\":\"0x"<<hx(hit.marker_segment_end,16)<<"\""
++        <<",\"recordAddress\":\"0x"<<hx(hit.record_address,16)<<"\",\"recordGuestEntry\":\"0x"<<hx(hit.record_guest_entry,16)
++        <<"\",\"recordHostEntry\":\"0x"<<hx(hit.record_host_entry,16)<<"\""
 +        <<",\"hostPc\":\"0x"<<hx(hit.jit_fault_addr,16)<<"\",\"resumePc\":\"0x"<<hx(regs.rip,16)
 +        <<"\",\"guestPc\":\"0x"<<hx(hit.exact_pc,16)<<"\",\"snapshotPc\":\"0x"<<hx(gstate.pc,16)
 +        <<"\",\"address\":\"0x"<<hx(ea,16)<<"\",\"size\":"<<asz
@@ -188,11 +803,25 @@ index a8cf1cb..284f833 100644
 +    const auto len=hit.jit_fault_op.len;
 +    if(len>0&&len<=15&&maps_.read_bytes(hit.jit_fault_addr,bytes,len))
 +        for(unsigned i=0;i<len;++i) json<<digits[bytes[i]>>4]<<digits[bytes[i]&15];
-+    json<<"\"}";
++    json<<"\",\"recordBytes\":\"";
++    for(auto byte:hit.record_bytes) json<<digits[byte>>4]<<digits[byte&15];
++    json<<"\",\"immutablePointers\":[";
++    for(size_t i=0;i<hit.immutable_pointers.size();++i) {
++        if(i) json<<',';
++        json<<"[\"0x"<<hx(hit.immutable_pointers[i].first,16)<<"\",\"0x"<<hx(hit.immutable_pointers[i].second,16)<<"\"]";
++    }
++    json<<"]}";
 +    std::cout<<json.str()<<std::endl;
-+
-     if (opt_.quiet) {
-@@ -1097,11 +1182,18 @@ void WTracer::cleanup() {
+ 
+@@ -1005,3 +1133,6 @@ void WTracer::handle(pid_t tid, int slot, const View& v, const user_regs_struct&
+         if (!hit.exact_mnemonic.empty()) ss << "   " << hit.exact_mnemonic << " " << hit.exact_op_str;
+-        if (!hit.in_jit && hit.resolution == PcResolution::InterpFaultMatch)
++        if (hit.resolution == PcResolution::InterpVerified)
++            ss << "   [INTERPRETER VERIFIED: pinned helper/context/value]";
++        else if (!verified) ss << "   [CANDIDATE: not exported as a verified mapping]";
++        else if (!hit.in_jit && hit.resolution == PcResolution::InterpFaultMatch)
+             ss << "   [INTERPRETE, acceso host exacto emparejado]";
+@@ -1097,11 +1228,18 @@ void WTracer::cleanup() {
          if (!thread_alive(t)) continue;
 -        // Un hilo que quedo parado por una trama de watchpoint solo acepta el
 -        // detach si se le reanuda antes: PTRACE_DETACH sobre un hilo en
@@ -220,7 +849,7 @@ index a8cf1cb..284f833 100644
 +        cleanup_ok_=cleanup_ok_&&clean&&detached;
 +        std::fprintf(stderr,"[cleanup] tid=%d debug_restored=%d detached=%d\n",t,clean,detached);
      }
-@@ -1112,2 +1204,9 @@ void WTracer::cleanup() {
+@@ -1112,2 +1250,9 @@ void WTracer::cleanup() {
  int WTracer::run() {
 +    SignalGuard sigs;
 +    g_signalled = 0;
@@ -230,7 +859,7 @@ index a8cf1cb..284f833 100644
 +        return 1;
 +    }
      if (opt_.base == 0) {
-@@ -1173,2 +1272,15 @@ int WTracer::run() {
+@@ -1173,2 +1318,15 @@ int WTracer::run() {
      const int nstop0 = stop_all();
 +    for(pid_t tid:stopped_) {
 +        std::array<long,8> saved{};
@@ -246,7 +875,7 @@ index a8cf1cb..284f833 100644
 +        saved_debug_[tid]=saved;
 +    }
      const int narm0 = arm_all();
-@@ -1183,5 +1295,5 @@ int WTracer::run() {
+@@ -1183,5 +1341,5 @@ int WTracer::run() {
  
 -    SignalGuard sigs;
 -    g_signalled = 0;
@@ -254,18 +883,18 @@ index a8cf1cb..284f833 100644
      while (!stop_) {
 +        if(std::chrono::steady_clock::now()>=deadline) break;
          // Ctrl-C o kill del tracer: se sale por el camino normal para poder
-@@ -1238,3 +1350,4 @@ int WTracer::run() {
+@@ -1238,3 +1396,4 @@ int WTracer::run() {
          const bool had_hit = dispatch_trap(got, st);
 -        ptrace(PTRACE_CONT, got, nullptr, nullptr);
 +        const auto pass=(!had_hit&&(st>>16)==0)?SIGTRAP:0;
 +        ptrace(PTRACE_CONT, got, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(pass)));
          stopped_.erase(got);
-@@ -1255,3 +1368,3 @@ int WTracer::run() {
+@@ -1255,3 +1414,3 @@ int WTracer::run() {
      print_summary();
 -    return 0;
 +    return cleanup_ok_?0:2;
  }
-@@ -1291,3 +1404,7 @@ int cmd_wtrace(int argc, char** argv) {
+@@ -1291,3 +1450,7 @@ int cmd_wtrace(int argc, char** argv) {
          std::string a = argv[i];
 -        if (a == "--reads") {
 +        if (a == "--tid" && i + 1 < argc) {

@@ -93,8 +93,10 @@ the library and execution context, then signals `runtime().refresh()`. The origi
 Enable `TemplateConfig.ENABLE_IL2CPP_RUNTIME` for the optional guest IL2CPP observer. It resolves
 public exports, hooks a completed managed invocation as readiness evidence, verifies core
 metadata on a guest-created worker and retires the runtime before the shutdown original is
-called. The readiness hook is removed after success. The observer is process-scoped; arbitrary
-engine unload/reload and shutdown races are not claimed as validated.
+called after managed calls/roots drain. The readiness hook is removed after success. Controller
+stop/drain/start supports fresh epochs while the engine retains its image. Actual Unity unload/
+resume cycles and an active-call timeout were exercised; arbitrary physical replacement and full
+shutdown races remain outside that evidence. See [engine epochs](ADVANCED_GUEST.md#retained-engine-epochs).
 
 Managed work must use an attached guest worker or the engine's validated owning thread.
 Direct host Frida-thread calls were not a reliable substitute on this image. The production
@@ -106,7 +108,7 @@ The [generic starter](../examples/unreal/reflection.cpp) and optional Hello Neig
 described in [advanced guest capabilities](ADVANCED_GUEST.md). A library match alone is not readiness.
 
 `guest::ReloadableLibrary` provides generation leases and drain-before-close for owner-controlled
-plugins. This does not replace the process-scoped IL2CPP observer or establish arbitrary engine
+plugins. This does not replace the retained-image IL2CPP lifecycle or establish arbitrary engine
 unload safety. Its exact ownership contract and 50-cycle live test are also documented there.
 
 ## Debug a startup location

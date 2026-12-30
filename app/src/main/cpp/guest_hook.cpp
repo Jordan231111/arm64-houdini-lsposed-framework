@@ -26,6 +26,7 @@ namespace guest {
 namespace {
 std::mutex control;
 std::unordered_map<std::uintptr_t, Hook*> owners;
+std::unordered_map<std::uintptr_t, PointerHook*> pointer_owners;
 constexpr std::size_t island_size=128,island_count=512;
 bool island_used[island_count]{};
 bool is_island(void* address) {
@@ -130,6 +131,62 @@ HookResult replace(Hook& hook, std::uint32_t expected, std::uint32_t word, bool 
     if (!restored) return {false, hook.active.load(), "Target permissions were not restored"};
     return {changed, hook.active.load(), changed ? "" : "Live instruction changed; refused to overwrite it"};
 }
+HookResult replace_pointer(PointerHook& hook,std::uintptr_t expected,std::uintptr_t value,bool active) {
+    const auto maps=native_utils::process_ranges();
+    const auto mapping=std::find_if(maps.begin(),maps.end(),[&](const auto& r){return r.readable&&!r.executable&&r.contains(hook.slot,sizeof(void*));});
+    if(mapping==maps.end()) return {false,hook.active.load(),"Pointer slot is not readable non-executable data"};
+    const long size=sysconf(_SC_PAGESIZE);
+    if(size<=0||(size&(size-1))) return {false,hook.active.load(),"Invalid page size"};
+    const auto page=hook.slot&~std::uintptr_t(size-1);
+    const auto old=protection(*mapping);
+    if(mprotect(reinterpret_cast<void*>(page),size,old|PROT_READ|PROT_WRITE))
+        return {false,hook.active.load(),"Could not make pointer slot writable"};
+    const bool changed=__atomic_compare_exchange_n(reinterpret_cast<std::uintptr_t*>(hook.slot),&expected,value,
+        false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);
+    if(changed) {
+        __builtin___clear_cache(reinterpret_cast<char*>(hook.slot),reinterpret_cast<char*>(hook.slot+sizeof(void*)));
+        hook.active.store(active,std::memory_order_release);
+    }
+    if(mprotect(reinterpret_cast<void*>(page),size,old)) return {false,hook.active.load(),"Pointer-slot permissions were not restored"};
+    return {changed,hook.active.load(),changed?"":"Pointer slot changed; refused to overwrite it"};
+}
+}
+HookResult install_pointer(PointerHook& hook,std::uintptr_t image_base,std::uintptr_t slot,
+                           std::uintptr_t replacement,std::uintptr_t expected) {
+    std::lock_guard lock(control);
+    if(hook.active.load()) return {false,true,"Pointer hook is already active"};
+    if(slot%alignof(void*)||!expected||!code_address(replacement)||replacement==expected)
+        return {false,false,"Expected an aligned data slot and a distinct guest replacement"};
+    Dl_info information{};
+    if(!dladdr(reinterpret_cast<void*>(slot),&information)||!information.dli_fname)
+        return {false,false,"Pointer slot has no live image owner"};
+    const auto image=native_utils::find_module_info(information.dli_fname);
+    if(!image.valid||image.base!=image_base||std::none_of(image.ranges.begin(),image.ranges.end(),[&](const auto& r){
+        return r.readable&&!r.executable&&r.contains(slot,sizeof(void*));}))
+        return {false,false,"Pointer slot is outside its reviewed image's data segments"};
+    const auto maps=native_utils::process_ranges();
+    if(std::none_of(maps.begin(),maps.end(),[&](const auto& r){return r.readable&&r.contains(expected,4);}))
+        return {false,false,"Original pointer is unreadable or uses an unsupported representation"};
+    if(auto owner=pointer_owners.find(slot);owner!=pointer_owners.end()&&owner->second!=&hook)
+        return {false,false,"Pointer slot already has an owner"};
+    if(hook.slot&&(hook.slot!=slot||hook.before!=expected||hook.replacement!=replacement))
+        return {false,false,"Retained pointer hook belongs to another binding"};
+    pointer_owners.emplace(slot,&hook);
+    hook.slot=slot; hook.before=expected; hook.replacement=replacement;
+    hook.original.store(reinterpret_cast<void*>(expected),std::memory_order_release);
+    return replace_pointer(hook,expected,replacement,true);
+}
+HookResult remove_pointer(PointerHook& hook) {
+    std::lock_guard lock(control);
+    return hook.active.load()?replace_pointer(hook,hook.replacement,hook.before,false):HookResult{true,false,{}};
+}
+bool release_pointer_quiescent(PointerHook& hook) {
+    std::lock_guard lock(control);
+    if(hook.active.load()) return false;
+    pointer_owners.erase(hook.slot);
+    hook.original.store(nullptr,std::memory_order_release);
+    hook.slot=hook.before=hook.replacement=0;
+    return true;
 }
 HookResult install(Hook& hook, std::uintptr_t target, std::uintptr_t replacement, std::uint32_t expected) {
     std::lock_guard lock(control);

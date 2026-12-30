@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -30,6 +31,7 @@ struct Object {
     std::uintptr_t address{};
     std::int32_t index{-1},serial{};
     std::uint64_t epoch{};
+    std::shared_ptr<const std::byte> owner;
 };
 struct Parameter {
     std::u16string name,type;
@@ -61,6 +63,8 @@ public:
         maps_=native_utils::process_ranges();
         if((exports_.game_thread_id&3)||!readable(exports_.game_thread_id,4)||!readable(exports_.garbage_collecting,1))
             throw std::invalid_argument("Unreal owner-thread/GC indicators are unreadable");
+        owner_tid_=__atomic_load_n(reinterpret_cast<const std::uint32_t*>(exports_.game_thread_id),__ATOMIC_ACQUIRE);
+        if(!owner_tid_) throw std::invalid_argument("Unreal game thread has not been established");
         for(auto fn:{exports_.allocate_serial,exports_.process_event}) if(!code(fn))
             throw std::invalid_argument("Unreal function export is outside guest executable segments");
     }
@@ -75,6 +79,10 @@ public:
         return true;
     }
     std::uint64_t epoch() const { return epoch_.load(std::memory_order_acquire); }
+    std::uint64_t identity() const { return reinterpret_cast<std::uintptr_t>(owner_.get()); }
+    // Invoke before engine teardown on its owner thread, after current dispatch
+    // returns. Retirement never dereferences the image, and cannot be reset.
+    void retire() noexcept { retired_.store(true,std::memory_order_release); ++epoch_; }
     void reset() { ensure_owner(); ++epoch_; }
     Object world() { ensure_owner(); return reference(world_); }
     Object object(std::uintptr_t address) { ensure_owner(); return reference(address); }
@@ -90,7 +98,7 @@ public:
         return reference(read<std::uintptr_t>(item));
     }
     bool valid(const Object& object) const {
-        if(!owner()||object.epoch!=epoch()||!object.address||object.index<0||object.serial<=0) return false;
+        if(object.owner!=owner_||!owner()||object.epoch!=epoch()||!object.address||object.index<0||object.serial<=0) return false;
         try {
             const auto item=item_at(object.index);
             return read<std::uintptr_t>(item)==object.address &&
@@ -197,9 +205,18 @@ private:
     native_utils::ModuleInfo image_;
     std::vector<native_utils::MemoryRange> maps_;
     std::atomic<std::uint64_t> epoch_{1};
+    // Handles retain this identity token, preventing address-reuse collisions
+    // even when an old Runtime or a different consumer module is destroyed.
+    const std::shared_ptr<const std::byte> owner_{std::make_shared<const std::byte>(std::byte{})};
+    std::atomic<bool> retired_{};
+    std::uint32_t owner_tid_{};
     std::uintptr_t world_{};
     bool owner() const {
-        return __atomic_load_n(reinterpret_cast<const std::uint32_t*>(exports_.game_thread_id),__ATOMIC_ACQUIRE)==static_cast<std::uint32_t>(gettid()) &&
+        // Reject foreign threads before touching engine memory. A controlled
+        // owner-thread teardown can then retire the old adapter without racing
+        // an off-thread validity check against an unmapped engine image.
+        if(retired_.load(std::memory_order_acquire)||static_cast<std::uint32_t>(gettid())!=owner_tid_) return false;
+        return __atomic_load_n(reinterpret_cast<const std::uint32_t*>(exports_.game_thread_id),__ATOMIC_ACQUIRE)==owner_tid_ &&
                !__atomic_load_n(reinterpret_cast<const std::uint8_t*>(exports_.garbage_collecting),__ATOMIC_ACQUIRE);
     }
     void ensure_owner() const { if(!owner()) throw std::runtime_error("Unreal access requires the live game thread outside GC"); }
@@ -229,7 +246,7 @@ private:
         if(read<std::uintptr_t>(item)!=address) throw std::runtime_error("Unreal object slot identity mismatch");
         auto serial=read<std::int32_t>(item+layout_.item_serial);
         if(serial<=0) serial=reinterpret_cast<std::int32_t(*)(void*,std::int32_t)>(exports_.allocate_serial)(reinterpret_cast<void*>(exports_.objects),index);
-        Object object{address,index,serial,epoch()};
+        Object object{address,index,serial,epoch(),owner_};
         if(!valid(object)) throw std::runtime_error("Unreal weak object identity failed validation");
         return object;
     }

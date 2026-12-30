@@ -1,5 +1,6 @@
 #include "module_features.h"
 #include "guest_hook.h"
+#include "guest_imports.h"
 #include "guest_identity.h"
 #include "guest_library_watch.h"
 #include "profile.h"
@@ -10,17 +11,21 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <cerrno>
+#include <time.h>
 
 namespace module_features {
 namespace {
 guest::LibraryWatch watch;
-guest::Hook tick;
+guest::PointerHook clock_slot;
+std::uintptr_t tick_begin{},tick_end{},owner_tid_address{},gc_flag_address{};
 std::atomic<bool> image_ready{},requested{};
 std::atomic<std::uint64_t> request_generation{1},completed_generation{};
 std::mutex details_mutex;
 std::string details;
 native_utils::ModuleInfo image;
 std::unique_ptr<unreal::Runtime> engine;
+unreal::Exports engine_api;
 float(*native_get)(const void*){};
 void set_detail(std::string text) { std::lock_guard lock(details_mutex); details=std::move(text); }
 std::string detail() { std::lock_guard lock(details_mutex); return details; }
@@ -91,12 +96,7 @@ std::string proof(unreal::Runtime& vm) {
           <<",\"oldEpoch\":"<<old_epoch<<",\"newEpoch\":"<<vm.epoch()<<",\"staleHandleRejected\":true}";
     return report.str();
 }
-void tick_proxy(void* self) {
-    struct Original { void* self; ~Original() {
-        reinterpret_cast<void(*)(void*)>(tick.original.load(std::memory_order_acquire))(self);
-    }} original{self};
-    static bool entered=false;
-    if(!entered) { entered=true; __android_log_print(ANDROID_LOG_INFO,"GuestUnreal","Entered Tick proxy tid=%d",gettid()); }
+void run_pending() {
     const auto generation=request_generation.load();
     if(!requested.load()||completed_generation.load()==generation) return;
     try {
@@ -108,7 +108,7 @@ void tick_proxy(void* self) {
                 *reinterpret_cast<const std::uint8_t*>(symbol("GIsGarbageCollecting")));
         }
         if(!engine) {
-            unreal::Exports api;
+            auto& api=engine_api;
             api.objects=symbol("GUObjectArray"); api.name_blocks_debug=symbol("GNameBlocksDebug"); api.world=symbol("GWorld");
             api.game_thread_id=symbol("GGameThreadId"); api.garbage_collecting=symbol("GIsGarbageCollecting");
             api.allocate_serial=symbol("_ZN13FUObjectArray20AllocateSerialNumberEi");
@@ -117,7 +117,23 @@ void tick_proxy(void* self) {
             engine=std::make_unique<unreal::Runtime>(hello_neighbor::layout(),api,image);
         }
         if(!engine->begin_frame()) return;
+        const auto earlier_world=engine->world();
+        if(!earlier_world.address) return;
+        const auto earlier_owner=engine->identity();
         auto result=proof(*engine);
+        engine->retire();
+        require(!engine->begin_frame()&&!engine->valid(earlier_world),"Retired Unreal adapter still accesses its image");
+        auto replacement=std::make_unique<unreal::Runtime>(hello_neighbor::layout(),engine_api,image);
+        require(replacement->begin_frame(),"Fresh Unreal adapter failed owner-thread binding");
+        require(!replacement->valid(earlier_world),"Object handle crossed Unreal adapter identities");
+        const bool collision=earlier_world.epoch==replacement->epoch();
+        const auto newer_owner=replacement->identity();
+        require(replacement->valid(replacement->world()),"Fresh Unreal world binding failed");
+        engine=std::move(replacement);
+        result.pop_back();
+        result+=",\"retiredAdapterRejected\":true,\"crossAdapterHandleRejected\":true,\"epochCollisionTested\":";
+        result+=collision?"true":"false";
+        result+=",\"oldOwner\":"+std::to_string(earlier_owner)+",\"newOwner\":"+std::to_string(newer_owner)+"}";
         set_detail(result); __android_log_print(ANDROID_LOG_INFO,"GuestUnreal","%s",result.c_str());
     } catch(const std::exception& error) {
         set_detail(std::string("Unreal validation failed: ")+error.what());
@@ -125,12 +141,33 @@ void tick_proxy(void* self) {
     }
     completed_generation.store(generation); runtime().refresh();
 }
+int clock_proxy(clockid_t which,timespec* output) {
+    const auto caller=reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
+    const auto original=reinterpret_cast<int(*)(clockid_t,timespec*)>(clock_slot.original.load(std::memory_order_acquire));
+    const int result=original(which,output);
+    const int saved_errno=errno;
+    static thread_local bool dispatching{};
+    if(!dispatching&&result==0&&caller>=tick_begin&&caller<tick_end&&requested.load()&&
+       __atomic_load_n(reinterpret_cast<const std::uint32_t*>(owner_tid_address),__ATOMIC_ACQUIRE)==static_cast<std::uint32_t>(gettid())&&
+       !__atomic_load_n(reinterpret_cast<const std::uint8_t*>(gc_flag_address),__ATOMIC_ACQUIRE)) {
+        dispatching=true;
+        try { run_pending(); } catch(...) {}
+        dispatching=false;
+    }
+    errno=saved_errno;
+    return result;
+}
 features::Result apply(const features::Settings&) {
     if(!image_ready.load(std::memory_order_acquire)) return features::Result::wait("Waiting for the reviewed Unreal image");
-    if(!tick.active.load()) {
-        const auto address=symbol("_ZN11FEngineLoop4TickEv");
-        std::uint32_t first; std::memcpy(&first,reinterpret_cast<void*>(address),4);
-        const auto result=guest::install(tick,address,reinterpret_cast<std::uintptr_t>(tick_proxy),first);
+    if(!clock_slot.active.load()) {
+        tick_begin=symbol("_ZN11FEngineLoop4TickEv"); tick_end=tick_begin+hello_neighbor::tick_extent;
+        owner_tid_address=symbol("GGameThreadId"); gc_flag_address=symbol("GIsGarbageCollecting");
+        const auto slots=guest::import_slots(image.base,"clock_gettime");
+        if(!slots.error.empty()) return features::Result::fail(slots.error);
+        if(slots.slots.size()!=1) return features::Result::fail("Clock import identity is ambiguous");
+        const auto slot=slots.slots.front();
+        std::uintptr_t original{}; std::memcpy(&original,reinterpret_cast<void*>(slot),sizeof(original));
+        const auto result=guest::install_pointer(clock_slot,image.base,slot,reinterpret_cast<std::uintptr_t>(clock_proxy),original);
         if(!result) return features::Result::fail(result.message);
     }
     if(!requested.exchange(true)) request_generation.fetch_add(1);
@@ -140,7 +177,11 @@ features::Result apply(const features::Settings&) {
     const auto text=detail();
     return text.starts_with("{")?features::Result{features::Phase::active,text}:features::Result::fail(text);
 }
-features::Result remove() { requested.store(false); request_generation.fetch_add(1); return features::Result::ready(); }
+features::Result remove() {
+    requested.store(false); request_generation.fetch_add(1);
+    const auto removed=guest::remove_pointer(clock_slot);
+    return removed?features::Result::ready():features::Result::fail(removed.message);
+}
 }
 features::Runtime& runtime() {
     static features::Runtime instance({{"unreal_validation","unreal_validate",{},true,apply,remove}}); return instance;

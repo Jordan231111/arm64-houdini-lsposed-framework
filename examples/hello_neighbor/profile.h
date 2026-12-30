@@ -4,6 +4,7 @@ namespace hello_neighbor {
 // Optional acceptance profile from the installed ARM64 2.3.55 build. Layout was
 // checked by a live SDK dump, exported code and independent reflected contracts.
 inline constexpr const char* build_id="4a3d1c9a84471ffb50feb809391e753ebba03019";
+inline constexpr std::uintptr_t tick_extent=0x245c; // exact ELF symbol extent in this build
 inline unreal::Layout layout() {
     unreal::Layout p;
     p.object_index=0xc; p.object_flags=8; p.object_class=0x10; p.object_name=0x18; p.object_outer=0x20;

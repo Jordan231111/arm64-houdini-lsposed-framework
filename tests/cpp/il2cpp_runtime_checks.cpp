@@ -2,6 +2,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 using il2cpp::Runtime;
 static void check(bool condition, const char* reason) {
@@ -66,7 +67,44 @@ int main(int argc, char** argv) {
         return 0;
     }
     auto player = require(runtime.find_class("Game", "Example", "Player"));
-    if (test == "enum_fields") {
+    if (test == "drain_calls") {
+        std::atomic<bool> entered{},release{};
+        std::thread caller([&] {
+            auto scope=runtime.attach(); check(bool(scope),"Worker attachment failed");
+            entered.store(true);
+            while(!release.load()) std::this_thread::yield();
+        });
+        while(!entered.load()) std::this_thread::yield();
+        check(!runtime.retire_and_drain(std::chrono::milliseconds(1)),"An active scope must prevent teardown");
+        check(!runtime.ready()&&!runtime.attach(),"Retirement must close admission");
+        check(!runtime.bind(f.environment()),"Cannot overwrite API table underneath an admitted scope");
+        release.store(true); caller.join();
+        check(f.attaches==f.detaches,"Admitted worker must detach while retirement keeps the VM alive");
+        require(runtime.retire_and_drain());
+        require(runtime.bind(f.environment())); runtime.confirm_initialized();
+        check(bool(runtime.find_class("Game","Example","Player")),"Drained runtime did not rebind");
+    } else if (test == "drain_roots" || test == "drain_attach_failure") {
+        auto one=runtime.retain(f.instance),two=runtime.retain(f.error),deferred=runtime.retain(f.instance);
+        f.fail_attach=true; deferred.reset();
+        check(f.handles.size()==3,"Expected three owned handles including deferred release");
+        if(test=="drain_attach_failure") {
+            check(!runtime.retire_and_drain(),"Unattached cleanup must not discard retained ownership");
+            check(!runtime.bind(f.environment())&&f.handles.size()==3,"Failed cleanup must block rebind");
+        }
+        f.fail_attach=false;
+        require(runtime.retire_and_drain());
+        check(f.handles.empty()&&f.freed==3,"Retirement must release outstanding and deferred roots once");
+        require(runtime.bind(f.environment())); runtime.confirm_initialized();
+        check(!one.get()&&!two.get(),"Old roots crossed a drained rebind");
+        one.reset(); two.reset(); check(f.freed==3,"Retired root was freed twice");
+    } else if (test == "drain_reentrant") {
+        {
+            auto scope=runtime.attach();
+            check(!runtime.retire_and_drain(),"Reentrant retirement must fail without waiting on itself");
+            check(runtime.ready(),"Rejected reentrant retirement changed the live epoch");
+        }
+        require(runtime.retire_and_drain());
+    } else if (test == "enum_fields") {
         auto* affiliation = f.klass(1, "Example", "Affiliation", 0x11, true);
         affiliation->enum_underlying = &f.int32->type;
         auto* raw = f.field(f.player, "Affiliation", affiliation, 0, 4);

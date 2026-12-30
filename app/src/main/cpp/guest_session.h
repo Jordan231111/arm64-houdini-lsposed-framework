@@ -31,14 +31,28 @@ public:
         handle_ = dlopen(image_.path.c_str(), RTLD_NOW | RTLD_NOLOAD);
         bound_ = true;
         ranges_ = native_utils::process_ranges();
-        auto result = runtime.bind({this,
+        return bind_api();
+    }
+    // A retained engine image can start a new managed epoch after an explicit
+    // successful drain. The owning engine lifecycle keeps this image resident.
+    il2cpp::Result<bool> rebind_retained() {
+        if (!bound_ || runtime.ready()) return {false,"Retire and drain the current guest epoch first"};
+        const auto current=native_utils::find_module_info(image_.path.c_str());
+        if (!current.valid || current.base!=image_.base || current.path!=image_.path)
+            return {false,"Guest engine image changed; a fresh image owner is required"};
+        { std::lock_guard lock(mutex_); ranges_=native_utils::process_ranges(); }
+        return bind_api();
+    }
+private:
+    il2cpp::Result<bool> bind_api() {
+        return runtime.bind({this,
             [](void* p, const char* name) { return static_cast<Session*>(p)->symbol(name); },
             [](void* p, std::uintptr_t pc) { return static_cast<Session*>(p)->code(pc); },
             [](void* p, std::uintptr_t ptr, std::uintptr_t* value) {
                 return static_cast<Session*>(p)->read_pointer(ptr, value);
             }});
-        return result;
     }
+public:
     const native_utils::ModuleInfo& image() const { return image_; }
     bool pinned() const { return handle_ != nullptr; }
     std::uintptr_t symbol(const char* name) const {

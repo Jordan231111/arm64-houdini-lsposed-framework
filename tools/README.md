@@ -95,6 +95,12 @@ memory-access pairs, rejected candidates, exact input identities and detach/rest
 It is not included in the APK and does not promise a universal translator map. Keep the matching
 `capture.json` beside `pairs.json`; saved host addresses have no live lifetime guarantee.
 
+Schema-2 captures include reciprocal translation records and qualified interpreter observations.
+`check_jit_capture.py --device DEVICE --capture /path/capture.json --tracer /path/htrace --output
+/new/check.json` rechecks identity without attaching. It does not lease a cache entry or establish
+that an old address is executing. Interpreter helper addresses remain contextual events and are
+not exported as static host-PC mappings.
+
 Use the matching Frida client/server/bridge workflow in
 [FRIDA_EMULATOR_QUICKSTART.md](../docs/FRIDA_EMULATOR_QUICKSTART.md). IDA/Hex-Rays is the
 primary native-analysis workflow; JEB Pro is preferred for heavily obfuscated DEX, with JADX

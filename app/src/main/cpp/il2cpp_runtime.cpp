@@ -35,10 +35,17 @@ bool native_argument(const Api& api, const void* type) {
 }
 } // namespace
 
+thread_local ThreadScope* ThreadScope::current_{};
 ThreadScope::ThreadScope(std::shared_ptr<State> state) : state_(std::move(state)) {
     if (!state_) return;
-    generation_ = state_->lifecycle.load(std::memory_order_acquire);
-    if (!alive(state_, generation_)) return;
+    {
+        std::lock_guard lock(state_->admission_mutex);
+        generation_ = state_->lifecycle.load(std::memory_order_acquire);
+        if (state_->draining || !alive(state_, generation_)) return;
+        ++state_->active_calls; leased_=true;
+        previous_=current_; current_=this;
+    }
+    try {
     attached_ = state_->api.thread_current() != nullptr;
     if (!attached_) {
         void* domain = state_->api.domain_get();
@@ -52,11 +59,25 @@ ThreadScope::ThreadScope(std::shared_ptr<State> state) : state_(std::move(state)
         pending.swap(state_->deferred);
         state_->pending_release.store(false, std::memory_order_release);
     }
-    for (const auto& handle : pending)
-        if (alive(state_, handle.generation)) state_->api.gchandle_free(handle.value);
+    for (const auto& handle : pending) {
+        if (alive(state_, handle.generation)) {
+            state_->api.gchandle_free(handle.value);
+            std::lock_guard lock(state_->release_mutex);
+            state_->owned_handles.erase(handle.value);
+        }
+    }
+    } catch (...) { release_lease(); throw; }
 }
 ThreadScope::~ThreadScope() {
-    if (owned_ && alive(state_, generation_)) state_->api.thread_detach(owned_);
+    if (owned_ && (alive(state_, generation_) || state_->allow_retired_detach.load(std::memory_order_acquire)))
+        state_->api.thread_detach(owned_);
+    release_lease();
+}
+void ThreadScope::release_lease() noexcept {
+    if (!leased_) return;
+    current_=previous_; leased_=false;
+    std::lock_guard lock(state_->admission_mutex);
+    if (--state_->active_calls==0) state_->calls_drained.notify_all();
 }
 
 Root::Root(std::shared_ptr<State> state, void* object) : state_(std::move(state)) {
@@ -67,6 +88,12 @@ Root::Root(std::shared_ptr<State> state, void* object) : state_(std::move(state)
     auto& handle = handle_.emplace_back(State::Handle{generation, 0});
     handle.value = state_->api.gchandle_new(object, false);
     if (!handle.value) handle_.clear();
+    else {
+        try {
+            std::lock_guard lock(state_->release_mutex);
+            state_->owned_handles.insert(handle.value);
+        } catch (...) { state_->api.gchandle_free(handle.value); handle_.clear(); throw; }
+    }
 }
 Root::~Root() { reset(); }
 Root::Root(Root&& other) noexcept { *this = std::move(other); }
@@ -81,14 +108,17 @@ Root& Root::operator=(Root&& other) noexcept {
 void* Root::get() const {
     if (!retained() || !alive(state_, handle_.front().generation)) return nullptr;
     ThreadScope thread(state_);
-    return thread ? state_->api.gchandle_get_target(handle_.front().value) : nullptr;
+    return thread && alive(state_,handle_.front().generation)
+        ? state_->api.gchandle_get_target(handle_.front().value) : nullptr;
 }
 void Root::reset() {
     if (retained() && alive(state_, handle_.front().generation)) {
         ThreadScope thread(state_);
-        if (thread) {
+        if (thread && alive(state_,handle_.front().generation)) {
             state_->api.gchandle_free(handle_.front().value);
-        } else {
+            std::lock_guard lock(state_->release_mutex);
+            state_->owned_handles.erase(handle_.front().value);
+        } else if (alive(state_,handle_.front().generation)) {
             std::lock_guard lock(state_->release_mutex);
             state_->deferred.splice(state_->deferred.end(), handle_);
             state_->pending_release.store(true, std::memory_order_release);
@@ -100,6 +130,9 @@ void Root::reset() {
 
 Result<bool> Runtime::bind(Environment environment) {
     std::lock_guard lock(bind_mutex_);
+    std::unique_lock admission(state_->admission_mutex);
+    if (state_->active_calls || state_->draining)
+        return failure<bool>("Drain the previous lifetime's calls and roots before rebinding");
     auto current = state_->lifecycle.load(std::memory_order_acquire);
     if (current & ReadyBit) return failure<bool>("Invalidate the previous runtime before rebinding");
     // Supersede any unconfirmed binding before a resolver can fail or observe shutdown.
@@ -130,6 +163,11 @@ Result<bool> Runtime::bind(Environment environment) {
     } catch (...) { /* Custom resolvers may reject optional exports they do not implement. */ }
     state_->api = candidate;
     state_->environment = environment;
+    {
+        std::lock_guard release(state_->release_mutex);
+        state_->owned_handles.clear(); state_->deferred.clear();
+        state_->pending_release.store(false,std::memory_order_release);
+    }
     if (!state_->lifecycle.compare_exchange_strong(binding, binding | BoundBit, std::memory_order_release))
         return failure<bool>("Runtime retired during binding");
     return {true, {}};
@@ -143,6 +181,42 @@ void Runtime::invalidate() {
     auto current = state_->lifecycle.load(std::memory_order_acquire);
     while (!state_->lifecycle.compare_exchange_weak(current, next_lifetime(current),
             std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+Result<bool> Runtime::retire_and_drain(std::chrono::milliseconds timeout) {
+    for (auto* scope=ThreadScope::current_;scope;scope=scope->previous_)
+        if (scope->leased_ && scope->state_==state_)
+            return failure<bool>("Cannot drain from an admitted IL2CPP scope");
+    std::unique_lock retirement(retire_mutex_,std::try_to_lock);
+    if (!retirement.owns_lock()) return failure<bool>("Another retirement is in progress");
+    std::unique_lock admission(state_->admission_mutex);
+    state_->draining=true;
+    state_->allow_retired_detach.store(true,std::memory_order_release);
+    invalidate();
+    if (!state_->calls_drained.wait_for(admission,timeout,[&]{return state_->active_calls==0;}))
+        return failure<bool>("IL2CPP calls are still active; keep the VM alive and retry retirement");
+    std::lock_guard release(state_->release_mutex);
+    if (!state_->owned_handles.empty()) {
+        void* owned=nullptr;
+        if (!state_->api.thread_current()) {
+            auto domain=state_->api.domain_get();
+            if (domain) owned=state_->api.thread_attach(domain);
+            if (!owned) return failure<bool>("Could not attach to release retired roots; keep the VM alive and retry");
+        }
+        for (auto handle:state_->owned_handles) state_->api.gchandle_free(handle);
+        if (owned) state_->api.thread_detach(owned);
+        state_->owned_handles.clear();
+    }
+    state_->deferred.clear(); state_->pending_release.store(false,std::memory_order_release);
+    state_->allow_retired_detach.store(false,std::memory_order_release);
+    state_->draining=false;
+    return {true,{}};
+}
+LifetimeStatus Runtime::lifetime_status() const {
+    std::lock_guard admission(state_->admission_mutex);
+    std::lock_guard release(state_->release_mutex);
+    const auto generation=state_->lifecycle.load(std::memory_order_acquire);
+    return {generation,state_->active_calls,state_->owned_handles.size(),
+        bool(generation&ReadyBit)&&!state_->draining,state_->draining};
 }
 bool Runtime::ready() const { return (state_->lifecycle.load(std::memory_order_acquire) & ReadyBit) != 0; }
 bool Runtime::valid(Class value) const {

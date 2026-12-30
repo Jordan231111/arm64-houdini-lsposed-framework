@@ -59,11 +59,13 @@ import android.util.Log;
 import android.widget.TextView;
 public class MainActivity extends Activity {
   public static String sourceApk;
+  public static String filesDir;
   static { System.loadLibrary("guest_probe"); }
   private static native String runProbe();
   public void onCreate(Bundle state) {
     super.onCreate(state);
     sourceApk = getApplicationInfo().sourceDir;
+    filesDir = getFilesDir().getAbsolutePath();
     TextView view = new TextView(this); view.setText("Running ARM64 probe"); setContentView(view);
     new Thread(() -> {
       String value = runProbe(); Log.i("GuestProbe", getPackageName() + " " + value);

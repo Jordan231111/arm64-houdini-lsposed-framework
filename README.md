@@ -1,207 +1,97 @@
-# LSPosed Universal Template
+# ARM64 Houdini LSPosed Framework
 
-[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE)
+Build an API 102 Android module with a floating settings menu for an app you own or have permission to test. The default build runs ARM64 JNI through Android’s native loader. This lets a guest start on a compatible x86_64 emulator even when the template’s direct ARM backend cannot initialize.
 
-A quick-start Android/LSPosed module template for authorized testing and reusable private native
-modding research.
+The guest backend provides native inspection/data helpers, checked four-byte and pointer-slot
+hooks with call-original and restoration, drained IL2CPP engine epochs, reviewed-profile Unreal
+reflection with adapter retirement, and owner-controlled plugin reload. Separate diagnostics provide bounded
+[instruction observations](docs/ADVANCED_GUEST.md#bounded-live-jit-observation) and pinned
+[JIT entry lifetime tracking](docs/JIT_LIFETIME.md). The shipped module
+has no app-specific features. Start with an [optional native, IL2CPP or Unreal adapter](examples/README.md)
+and check the operation-level limits before treating a runtime load as a working feature.
 
-Use this only on apps/systems you own or are authorized to test.
+[Native bridge design](docs/ARM64_HOUDINI_FRAMEWORK.md) · [Compatibility and limits](docs/COMPATIBILITY.md) · [Guest PC diagnostics](docs/ARM64_HOUDINI_FRAMEWORK.md#debug-a-startup-location)
 
-## What It Includes
+[First module](#build-your-first-module) · [Add a setting](#add-a-setting) · [Unreal Engine](docs/ENGINE_UNREAL.md) · [All guides](docs/README.md)
 
-- Modern `libxposed` API 101 entry point (`io.github.libxposed:api:101.0.1`, `compileOnly`).
-- Both `onPackageLoaded` and `onPackageReady` callbacks for broad LSPosed/Vector compatibility.
-- Process-level filters in `TemplateConfig` so the module stays out of push, crash, telemetry,
-  sandbox, and anti-cheat satellite processes unless you explicitly opt in.
-- Modern LSPosed metadata under `META-INF/xposed/`:
-  - `java_init.list`
-  - `scope.list`
-  - `module.prop` with `exceptionMode=protective`
-- A safe Java hook smoke test using the API 101 interceptor-chain style.
-- `FeatureRegistry` runtime bool/float settings with best-effort target-sandbox persistence.
-- A movable dark/lavender floating menu with one toggle row per bool feature.
-- `EngineDetector` for Unity, Unreal, Cocos2d-x, Godot, Flutter, React-Native, and Xamarin hints.
-- `NativeUtils` JNI helpers for `/proc/self/maps` module lookup, IDA-style pattern scan, `dlsym`,
-  read-memory, and `mprotect`-guarded write-memory.
-- A self-contained ARM64 native framework, with no bundled third-party native hook library or
-  PLT/GOT dependency.
-- Debug/release split with `BuildConfig.VERBOSE_LOGS`; release builds disable verbose Java/native
-  logs by default.
-- A configure script that can rename the package, app name, scope, metadata, and packaged native
-  library name.
+## What you need
 
-## Native Framework
+- **The app APK you're modding**, including its splits when present. A matching dump is optional. [Keep track of your inputs](docs/APP_RECORD.md).
+- **Python 3.11+, JDK 21, Android SDK Platform 37 and Build Tools 37.0.0.** Set `ANDROID_HOME` or configure `sdk.dir` in `local.properties`. [Android SDK setup](https://developer.android.com/tools/sdkmanager)
+- **The shared signing profile** for `jordan-modules`. Debug and release APKs use the same certificate. [Signing setup](SIGNING.md)
 
-The reusable native part lives in:
+The module supports Android 9 (API 28) and later. For the menu and Java callbacks, start with the Java-only build. For C++, also install the NDK and CMake versions pinned in [app/build.gradle.kts](app/build.gradle.kts). The default native build targets ARM64. The upstream direct ARM configuration also builds ARM32.
 
-- `app/src/main/cpp/arm64_guest_framework.h`
-- `app/src/main/cpp/arm64_guest_framework.cpp`
-- `app/src/main/cpp/template_native.cpp`
+## Build your first module
 
-An optional, reusable inline-hook engine that calls the original back lives in:
+Run these commands from a copy of the template, in the directory containing `gradlew`. Save any local changes first. The configuration command renames sources in place.
 
-- `app/src/main/cpp/houdini_inline_hook.h`
-- `app/src/main/cpp/houdini_inline_hook.cpp`
+**1. Name the module and select the app.** `--package` identifies your new module. `--target` identifies the app where the menu should appear. They must differ. Repeat `--target` for additional apps.
 
-It provides:
-
-- `/proc/self/maps` parser with module range and module base helpers.
-- Bounded waiting for game libraries that load after `Application.attach`.
-- IDA-style pattern parser and scanner for ARM64 byte signatures.
-- File-backed code reading, useful for checking original ARM64 bytes from mapped APK/SO pages.
-- Houdini/native-bridge alias discovery for addresses that represent the same ARM64 file offset.
-- Alias-aware writes for byte patches and absolute jump patches.
-- Export lookup through `dlopen/dlsym`, `RTLD_DEFAULT`, and manual ELF symbol-table fallback.
-- Live memory read/write with page permission changes and instruction-cache flush.
-- 16-byte ARM64 absolute branch patch:
-  - `ldr x17, #8`
-  - `br x17`
-  - 8-byte replacement address
-- Patch records and framework status returned through `NativeBridge.getNativeRecords()`.
-- `HoudiniInlineHook` (`hih::`): the call-original half the primitives above do not provide - a
-  prologue relocator, a 4-byte branch into a near veneer (safe for the 8-byte IL2CPP leaf functions
-  that a 16-byte jump corrupts), and memfd-backed trampolines. See
-  [`docs/HOUDINI_INLINE_HOOK.md`](docs/HOUDINI_INLINE_HOOK.md).
-
-The default template installs no game-specific native hooks. That is intentional. Each target game
-branch owns offsets, signatures, object layouts, feature logic, replacement functions, and any
-manual trampoline/prologue replay. The reusable part is the loader, scanner, verifier, and patcher.
-
-## Houdini / Native Bridge Reality
-
-On real ARM64 devices, the `arm64-v8a` native library runs directly.
-
-On x86_64 Android emulators with Houdini/native bridge, the same `arm64-v8a` library may load as
-guest ARM64 code and the bridge translates it for the x86_64 host. In that setup:
-
-- Patch ARM64 guest addresses from ARM64 guest mappings.
-- Do not try to patch x86_64 translated cache code.
-- Do not reject the process just because the host kernel or emulator is x86_64.
-- `System.loadLibrary("template_native")` is the real compatibility test.
-- Pattern bytes and expected prologues must be ARM64 bytes from the target `lib/arm64-v8a/*.so`.
-- Prefer readable module scans for ARM64 signatures; executable-only file-backed ranges can be empty
-  or misleading under native bridge.
-- Write every alias for the same file offset. A patch can verify at one guest address while gameplay
-  still uses another mapping that still contains original bytes.
-- Generic Android inline-hook libraries that depend on their own supported ABI matrix may fail even
-  when manual ARM64 guest patching can still work.
-
-This template ships only `arm64-v8a` native code. Java LSPosed hooks can still work without native
-loading; set `TemplateConfig.ENABLE_NATIVE_ARM64_FRAMEWORK = false` for Java-only modules.
-
-See `docs/ARM64_HOUDINI_FRAMEWORK.md`.
-
-## Quick Start
-
-From this directory:
-
-```bash
-./tools/configure-template.py \
-  --package com.yourname.yourmodule \
-  --name "Your Module" \
-  --target com.example.target \
-  --author "YourName" \
-  --native-lib audio_util
+```sh
+python3 tools/configure-template.py \
+  --package com.example.readertools --name "Reader Tools" \
+  --target com.example.reader --author "Your Name"
 ```
 
-Then edit:
+The tool updates Java paths, Gradle, JNI names and module metadata together. Only the main process is selected by default. [Configuration options](tools/README.md#configure-a-module)
 
-- `app/src/main/java/com/template/lsposed/TemplateConfig.java`
-- `app/src/main/resources/META-INF/xposed/scope.list`
-- `app/src/main/resources/META-INF/xposed/module.prop`
-- `app/src/main/res/values/arrays.xml`
-- `app/src/main/res/values/strings.xml`
+**2. Build the module.** Choose one command. Both write `app/build/outputs/apk/debug/app-debug.apk`.
 
-For native game work, set `TemplateConfig.NATIVE_TARGET_LIBRARIES` on a game branch, for example:
+```sh
+# Java only
+./gradlew -Ptemplate.javaOnly=true :app:assembleDebug
+
+# ARM64 guest JNI and the shared C++ feature runtime
+./gradlew :app:assembleDebug
+
+# Direct ARM template backend for compatible ARM devices
+./gradlew -Ptemplate.houdini=false :app:assembleDebug
+```
+
+In Windows PowerShell use `.\gradlew.bat` and quote each property, for example `"-Ptemplate.javaOnly=true"`. The guest build needs no property. Check **Status** for the native ABI. A visible menu alone confirms Java startup.
+
+**3. Load it in the app.**
+
+| Environment | Next step |
+| --- | --- |
+| Rooted, [Vector 2.2](https://github.com/JingMatrix/Vector) | Install the module APK. Enable the module for the app in Vector. Restart the app. |
+| Non-root, LSPatch 1.2 | Follow the [bundle guide](docs/LSPATCH_NONROOT.md) with the original app APKs. Install the resulting bundle. |
+
+**4. Check the result.** Open the app you're modding. Tap **Nyx**, change **Example multiplier**, close the panel, then reopen the app after a cold restart. The saved number should return. The example demonstrates persistence. It has no effect on the app until you connect it to behavior.
+
+## Add a setting
+
+In [ModuleFeatures.java](app/src/main/java/com/template/lsposed/ModuleFeatures.java), add this line inside `register()`. The link follows the Java package when you configure the template.
 
 ```java
-public static final String[] NATIVE_TARGET_LIBRARIES = {"libil2cpp.so"};
+FeatureRegistry.register(FeatureRegistry.Feature.choice(
+        "text_scale", "Text scale", 1f, "x", 0.75f, 1f, 1.25f, 1.5f));
 ```
 
-Build:
+Rebuild and update the module or bundle. Tap the text scale label to pick a preset. Selecting **1.25x** publishes `1.25` to Java and native settings. The suffix is for display.
 
-```bash
-./gradlew :app:assembleRelease
-```
-
-Install and run:
-
-```bash
-adb install -r app/build/outputs/apk/release/app-release.apk
-adb shell am force-stop com.example.target
-adb shell monkey -p com.example.target 1
-adb logcat -c
-adb logcat -s AppRuntime
-```
-
-## Modern libxposed API Shape
-
-The entry class extends `io.github.libxposed.api.XposedModule` and is listed in:
-
-```text
-app/src/main/resources/META-INF/xposed/java_init.list
-```
-
-Hooking is interceptor-chain based:
+Read the setting when your own UI renders. This example returns the original scale when the module is disabled.
 
 ```java
-hook(method)
-    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-    .intercept(chain -> {
-        Object result = chain.proceed();
-        return result;
-    });
+public static float textScale() {
+    return FeatureState.isEnabled() ? FeatureRegistry.getFloat("text_scale") : 1f;
+}
 ```
 
-Important points:
+[Switches, sliders and presets](docs/MOD_MENU_STYLE.md) · [Feature lifecycle](docs/FEATURE_ADAPTERS.md) · [Troubleshooting](docs/VALIDATION.md#troubleshooting)
 
-- Keep `libxposed` as `compileOnly`; never package the framework API into the APK.
-- Keep scope tight. Do not hook every app unless you are building a framework/system module and know
-  why.
-- Use `PROTECTIVE` exception mode so hook failures do not crash the target app.
-- Use `deoptimize(executable)` only when needed.
+## Where to go next
 
-## Research Flow
+| Task | Guide |
+| --- | --- |
+| Understand startup and find the right source file | [Architecture and documentation map](docs/README.md) |
+| Work with an Unreal app | [Unreal Engine 4 and 5](docs/ENGINE_UNREAL.md) |
+| Work with Unity or another runtime | [IL2CPP](docs/ENGINE_IL2CPP.md) · [Engine overview](docs/ENGINE_NATIVE_WORKFLOWS.md) |
+| Verify a build or try the optional sample app | [Validation](docs/VALIDATION.md) · [Test fixtures](tests/README.md) |
+| Prepare a change | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
+| Compare with the universal template | [Alignment and differences](docs/UNIVERSAL_ALIGNMENT.md) · [Repeatable source audit](tools/README.md#check-upstream-alignment) |
 
-Use Frida, IDA/Ghidra, NDK tools, and logcat first to answer:
+This is an ARM64 guest adaptation of Nyxane’s [universal template](https://github.com/Jordan231111/lsposed-universal-template/tree/1a399bf53733754780f18f9d5e9eb8baad8bbe61). The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
-- Which process and ABI are active?
-- Which native libraries load and when?
-- Is the target code exported, pattern-only, or offset-only?
-- Are your bytes from the ARM64 file-backed library or from a modified runtime page?
-- Does the first 16 bytes of the target still match your expected prologue?
-- Does your replacement need to call original, replay instructions, or only redirect/patch?
-
-For workflow notes, see:
-
-- `docs/ARM64_HOUDINI_FRAMEWORK.md`
-- `docs/ENGINE_NATIVE_WORKFLOWS.md`
-- `docs/FRIDA_EMULATOR_QUICKSTART.md`
-
-## Current Researched Versions
-
-- `libxposed` API: `101.0.1`.
-- LSPosed/Vector modern API level: `101`.
-- Android Gradle Plugin: `8.7.2`.
-- NDK: `25.2.9519653`.
-
-There is intentionally no native hook-library version here because the template no longer packages
-or depends on a bundled third-party hook library.
-
-## Repository Files
-
-- `LICENSE` - CC BY-NC-ND 4.0 license notice and official license links.
-- `SECURITY.md` - safe issue-reporting expectations.
-- `CONTRIBUTING.md` - contribution and validation expectations.
-- `docs/ARM64_HOUDINI_FRAMEWORK.md` - native bridge restrictions and patcher usage.
-- `docs/HOUDINI_INLINE_HOOK.md` - the optional call-original inline-hook engine and the non-obvious
-  Houdini facts it has to respect (r-- guest mappings, short-function corruption, anonymous-return
-  faults, memfd trampolines).
-- `docs/ENGINE_NATIVE_WORKFLOWS.md` - Unity IL2CPP and native-heavy target notes.
-- `docs/FRIDA_EMULATOR_QUICKSTART.md` - emulator reconnaissance workflow.
-
-## License
-
-This project is licensed under Creative Commons Attribution-NonCommercial-NoDerivatives 4.0
-International (`CC-BY-NC-ND-4.0`). You may share the unmodified template with attribution for
-non-commercial use. Do not distribute modified versions without separate permission.
+[Host requirements and Workshop publication](docs/LSPATCH_NONROOT.md#declaring-what-the-host-needs)

@@ -27,8 +27,8 @@ public final class TemplateConfig {
 
     /**
      * Process suffixes that are never hooked, even if {@link #TARGET_PROCESS_SUFFIXES} matches.
-     * These cover the most common anti-cheat / telemetry / pusher satellites that games ship.
-     * Add your own; keep the defaults.
+     * Common auxiliary processes are excluded initially. Review both lists for the target,
+     * including engines or services that legitimately run outside the main process.
      */
     public static final String[] SKIP_PROCESS_SUFFIXES = {
             ":push", ":pushservice", ":pushcore",
@@ -36,45 +36,41 @@ public final class TemplateConfig {
             ":msfcore", ":msf", ":mini",
             ":crashpad_handler", ":crash_handler", ":bugly", ":sentry",
             ":gameservice", ":anticheat", ":ac",
-            ":sandboxed_process", ":isolated_process",
+            ":sandboxed_process*", ":isolated_process*",
             ":privilege", ":stub"
     };
 
     public static final String MENU_BUBBLE_TEXT = "Nyx";
-    public static final String MENU_TITLE = "Universal Module";
-    public static final String MENU_SUBTITLE = "By Nyxane";
+    public static final String MENU_TITLE = "ARM64 Houdini";
+    public static final String MENU_SUBTITLE = "By YourName";
 
     /** Shows the floating button and movable rectangular menu inside the target Activity. */
     public static final boolean ENABLE_OVERLAY = true;
 
-    /**
-     * Loads the self-contained ARM64 native framework in app/src/main/cpp.
-     *
-     * <p>This is intentionally arm64-v8a only. It runs directly on real ARM64 devices and through
-     * Android native bridge/Houdini on x86_64 emulators that advertise or accept ARM64 guest
-     * libraries. The framework patches ARM64 guest code, not translated x86_64 host cache code.</p>
-     */
-    public static final boolean ENABLE_NATIVE_ARM64_FRAMEWORK = true;
+    /** Use separate activity windows if the host also handles touches on the menu. */
+    public static final boolean ISOLATE_OVERLAY_INPUT = false;
 
-    /**
-     * Native game libraries to wait for before app-specific hooks are attempted. Keep this empty in
-     * the reusable template; set it on a game branch, for example {@code {"libil2cpp.so"}} or
-     * {@code {"libUE4.so"}}.
-     */
-    public static final String[] NATIVE_TARGET_LIBRARIES = {};
+    /** Universal-template compatibility flag for native startup, including the guest backend. */
+    public static final boolean ENABLE_NATIVE_SHADOWHOOK = BuildConfig.HAS_NATIVE_RUNTIME;
 
-    /** Bounded wait used because Application.attach often runs before Unity/Unreal maps native libs. */
-    public static final int NATIVE_MODULE_WAIT_MS = 45_000;
+    /** Start the selected native runtime. Java-only packages never request a library. */
+    public static final boolean ENABLE_NATIVE_RUNTIME = ENABLE_NATIVE_SHADOWHOOK;
 
-    /** Logs Activity.onResume events as a simple Java-hook smoke test. */
-    public static final boolean ENABLE_SAMPLE_ACTIVITY_LOG_HOOK = true;
+    /** Opt in for an IL2CPP target. No metadata APIs run until managed initialization is observed. */
+    public static final boolean ENABLE_IL2CPP_RUNTIME = false;
+    public static final String IL2CPP_LIBRARY_NAME = "libil2cpp.so";
 
     /** Pulled from BuildConfig so release builds strip verbose logs automatically. */
     public static final boolean VERBOSE_LOGS = BuildConfig.VERBOSE_LOGS;
 
+    /** Enable verbose ShadowHook logs only while debugging. */
+    public static final boolean SHADOWHOOK_DEBUG_LOGS = VERBOSE_LOGS;
+
+    /** Operation records are useful while developing native hooks. */
+    public static final boolean SHADOWHOOK_RECORDS = VERBOSE_LOGS;
+
     /**
-     * Log tag used everywhere in the module. Keep it bland; module-branded tags are trivially
-     * greppable in logcat by target-app integrity sweeps.
+     * Logcat tag for module diagnostics.
      */
     public static final String LOG_TAG = "AppRuntime";
 
@@ -88,7 +84,7 @@ public final class TemplateConfig {
     public static final String NATIVE_LIBRARY_NAME = "template_native";
 
     /** Best-effort runtime toggle state filename under the target app's files directory. */
-    public static final String FEATURE_STATE_FILE_NAME = ".rt_state";
+    public static final String FEATURE_STATE_FILE_NAME = "." + BuildConfig.APPLICATION_ID + ".settings.json";
 
     public static boolean shouldHook(String packageName) {
         if (packageName == null) return false;
@@ -104,11 +100,15 @@ public final class TemplateConfig {
      * (e.g. {@code "com.example.target"}, {@code "com.example.target:push"}).
      */
     public static boolean shouldHookProcess(String packageName, String processName) {
-        if (!shouldHook(packageName)) return false;
+        if (!shouldHook(packageName) || processName == null || processName.isEmpty()) return false;
         String suffix = processSuffix(packageName, processName);
 
         List<String> skip = Arrays.asList(SKIP_PROCESS_SUFFIXES);
-        if (skip.contains(suffix)) return false;
+        for (String excluded : skip) {
+            if (excluded == null) continue;
+            if (excluded.endsWith("*") ? suffix.startsWith(excluded.substring(0, excluded.length() - 1))
+                    : excluded.equals(suffix)) return false;
+        }
 
         List<String> allow = TARGET_PROCESS_SUFFIXES == null
                 ? Collections.emptyList()

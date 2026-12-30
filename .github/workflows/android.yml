@@ -1,0 +1,164 @@
+name: Android Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-37.0
+            build-tools;37.0.0
+            cmake;4.4.5
+            ndk;30.0.16248370
+
+      - name: Check host regressions and documentation examples
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Restore pinned patcher
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/lspatch
+          key: lspatch-${{ hashFiles('tools/download-lspatch.sh') }}
+
+      - name: Validate builds and the owned host with an isolated QA identity
+        if: github.event_name == 'pull_request' || vars.PUBLISH_MODULE != 'true'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fixture-src"
+          mkdir "$dir"
+          git archive HEAD | tar -x -C "$dir"
+          export LSPATCH_CACHE_DIR="$PWD/artifacts/lspatch"
+          cd "$dir"
+          export TEMPLATE_KS_PATH="$RUNNER_TEMP/qa.p12" TEMPLATE_KEY_ALIAS=qa
+          export TEMPLATE_KS_PASS=fixture-only TEMPLATE_KEY_PASS=fixture-only
+          keytool -genkeypair -alias qa -keystore "$TEMPLATE_KS_PATH" -storetype PKCS12 -storepass:env TEMPLATE_KS_PASS \
+            -keyalg RSA -keysize 2048 -dname CN=Fixture -validity 1
+          TEMPLATE_CERT_SHA256=$(keytool -exportcert -alias qa -keystore "$TEMPLATE_KS_PATH" -storepass:env TEMPLATE_KS_PASS | sha256sum | cut -d' ' -f1)
+          export TEMPLATE_CERT_SHA256
+          echo "$TEMPLATE_CERT_SHA256" > gradle/signing-certificate.sha256
+          chmod +x ./gradlew
+          ./gradlew -Ptemplate.houdini=false \
+            :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+          python3 tests/device/check_module_apks.py --java-only false --direct-arm
+          # Serialize mode switches: debug/release cleanup can race over shared
+          # native intermediates left by a previous backend configuration.
+          for java_only in true false; do
+            ./gradlew "-Ptemplate.javaOnly=$java_only" --max-workers=1 \
+              :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+            python3 tests/device/check_module_apks.py --java-only "$java_only"
+          done
+          python3 tests/device/build_embedded_fixture.py --output "$RUNNER_TEMP/fixture"
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- gradle/signing-certificate.sha256
+
+      - name: Verify the shared signing identity
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
+        env:
+          TEMPLATE_KS_BASE64: ${{ secrets.TEMPLATE_KS_BASE64 }}
+          TEMPLATE_KS_PASS: ${{ secrets.TEMPLATE_KS_PASS }}
+          TEMPLATE_KEY_ALIAS: ${{ secrets.TEMPLATE_KEY_ALIAS }}
+          TEMPLATE_KEY_PASS: ${{ secrets.TEMPLATE_KEY_PASS }}
+          TEMPLATE_CERT_SHA256: ${{ vars.TEMPLATE_CERT_SHA256 }}
+        run: python3 tools/setup_shared_signing.py
+
+      - name: Make Gradle executable
+        run: chmod +x ./gradlew
+
+      - name: Build and lint Java-only and native APKs
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
+        run: |
+          ./gradlew -Ptemplate.houdini=false \
+            :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
+            --stacktrace --warning-mode all
+          python3 tests/device/check_module_apks.py --java-only false --direct-arm
+          # Keep the published guest release last. All modes use the same output names.
+          for java_only in true false; do
+            ./gradlew "-Ptemplate.javaOnly=$java_only" --max-workers=1 \
+              :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
+              --stacktrace --warning-mode all
+            python3 tests/device/check_module_apks.py --java-only "$java_only"
+          done
+
+      - name: Verify the signed fixture including MicroG and a separate split
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
+        run: |
+          file="$RUNNER_TEMP/companion.apk"
+          curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/8.0.5/microg-8.0.5-icon-arm64-v8a.apk
+          echo "7c4411d7fb0569ee423c374abc13d6ed91da5e209c08c71867def87796fdd16f  $file" | sha256sum -c -
+          for profile in microg-sign-in-v2 microg-play-games-v2 microg-credentials-v2 microg-legacy-v2; do
+            python3 tests/device/build_embedded_fixture.py --output "$RUNNER_TEMP/$profile" \
+              --google-companion "$file" --profile "$profile" || {
+              tail -50 "$RUNNER_TEMP/$profile/build.log"
+              exit 1
+            }
+          done
+
+      - name: Check the release version and source identity
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
+        uses: ./.github/actions/verify-release
+        with:
+          apk: app/build/outputs/apk/release/app-release.apk
+          certificate: ${{ vars.TEMPLATE_CERT_SHA256 }}
+
+      - name: Save the checked release APK
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-module
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Remove staged signing key
+        if: always() && github.event_name == 'push'
+        run: rm -f "$RUNNER_TEMP/shared-android-signing.p12"
+
+  publish:
+    timeout-minutes: 40
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PUBLISH_MODULE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the verified native release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name verified-module --dir app/build/outputs/apk/release
+          export PATH="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1 | xargs dirname):$PATH"
+          bash tools/publish-module.sh
+      - name: Prepare opted-in Workshop downloads
+        if: vars.WORKSHOP_VARIANTS != ''
+        env:
+          WORKSHOP_VARIANTS: ${{ vars.WORKSHOP_VARIANTS }}
+        run: python3 tools/prepare_workshop.py

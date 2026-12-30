@@ -16,8 +16,8 @@ body:
   - type: input
     id: lsposed
     attributes:
-      label: LSPosed or Vector version
-      placeholder: API 101 compatible build
+      label: Framework and version
+      placeholder: Vector 2.2 or LSPatch 1.2 build 487
   - type: textarea
     id: steps
     attributes:

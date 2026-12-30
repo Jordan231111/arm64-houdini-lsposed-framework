@@ -1,113 +1,105 @@
-# Engine Native Workflow Notes
+# Java and native engine integration
 
-This template is engine-neutral. The default module ships one Java smoke hook, an engine detector,
-a generic feature overlay, and a self-contained ARM64 native loader/scanner/patcher. Keep
-app-specific offsets, generated metadata, signatures, and target names on a feature branch.
+[Documentation map](README.md) · [Verification](VALIDATION.md)
 
-Use this document when an authorized target has a native-heavy runtime such as Unity IL2CPP,
-Unreal, Cocos2d-x, Godot, Flutter, or a custom C/C++ core.
+The settings, lifecycle and feature groups apply to both native builds. ShadowHook, LibraryObserver, NativeUtils and the IL2CPP observer require the direct ARM build (`-Ptemplate.houdini=false`). See the [guest runtime](ARM64_HOUDINI_FRAMEWORK.md) for ARM64 bridge support.
 
-## Universal Native Checklist
+The template provides scope/bootstrap, UI/settings, native library notifications, exported-symbol
+lookup and optional IL2CPP metadata helpers. Engine detection is descriptive evidence. It never
+selects a game hook, modifies a VM, or authorizes calling an API.
 
-1. Identify the process and guest ABI first.
-   - Confirm the LSPosed module loads in the intended package and process.
-   - Confirm whether `System.loadLibrary` can load the template's `arm64-v8a` library.
-   - On Houdini/native bridge, treat the target as ARM64 guest code even when the host is x86_64.
+## Shared contracts
 
-2. Decide when the target library is actually loaded.
-   - Java `Application.attach` often runs before Unity/Unreal native libraries are mapped.
-   - Use `/proc/self/maps` and the framework's bounded module wait before installing native hooks.
-   - Log both "waiting for library" and "hook installed" with the target address.
+1. Identify the target package, process, ABI, original base/splits and current binary identity.
+2. Wait for the owning runtime, not merely the Android Application. `LibraryObserver` handles
+   already-loaded and delayed libraries without a periodic startup poll. Its load callback runs on
+   a worker. Its retirement callback must only invalidate/signal; never call the linker or engine.
+3. Use the real function prototype, thread affinity, object lifetime and error convention.
+4. Resolve uniquely. Exports, strings, RTTI and instruction patterns are evidence to validate,
+   not permission to select the first hit or infer an unknown private layout.
+5. Publish a feature only when its complete required binding group succeeds. Keep originals,
+   handle failed installation/teardown, and test toggles and restarts in the actual lifecycle.
 
-3. Resolve targets conservatively.
-   - Prefer stable RVAs only when the library build is pinned.
-   - Prefer ARM64 byte signatures when the same feature must survive minor rebuilds.
-   - Verify the expected first bytes before writing a branch patch.
-   - On Houdini/native bridge, scan readable ARM64 module ranges and write every alias for the
-     resolved file offset. Do not trust a single high-address readback as proof that gameplay will
-     use the patched bytes.
+No universal constant-return patcher or RTTI-slot guesser is supplied. Native code edits require
+an app-specific concurrency, ownership, rollback and instruction-cache design. The generic
+helpers cannot infer whether a matching function is safe to replace.
 
-4. Keep runtime control reversible.
-   - Put every behavior behind a bool or numeric feature key.
-   - Prefer per-feature toggles over a hidden global kill switch.
-   - If settings are edited from the module APK but consumed inside the target process, use a
-     provider or target-sandbox file bridge. Avoid depending on public external storage writes.
+## Java/Kotlin and JNI
 
-5. Separate research artifacts from the template.
-   - Put APK extracts, disassembler projects, generated dumps, screenshots, and logcat captures
-     under `artifacts/` or another ignored directory.
-   - Commit only small, intentional evidence files on app-specific branches.
-   - Never put target-specific offsets into the reusable template branch.
+Bind application classes through the actual target classloader after the package/application is
+ready. Match overload parameter and return types. `chain.proceed()` propagates original exceptions;
+protective hook mode does not make native faults safe. Main/remote/isolated process selection must
+be explicit. A missing process identity is not treated as the main process.
 
-6. Validate stability before adding more hooks.
-   - Start with one hook.
-   - Check `AndroidRuntime`, fatal signals, native tombstones, framework records, and target logs.
-   - If a launch crash appears, disable risky hooks in priority order and re-enable one at a time.
+For obfuscated names that move between APK versions, use DexKit string/signature/call matchers
+and validate a unique result on the actual APK. DexKit is an optional consuming-module dependency,
+not a default scan or hidden startup cost in this template.
 
-## Unity IL2CPP Static Workflow
+Never share `JNIEnv*` across threads. Retain a `JavaVM*`, attach only threads you own, manage
+local/global references and pending exceptions, and release them at the correct lifecycle boundary.
+See [Android JNI guidance](https://developer.android.com/ndk/guides/jni-tips).
 
-Unity IL2CPP targets usually ship:
+## Native C/C++, including Cocos2d-x
 
-- `libil2cpp.so` under `lib/<abi>/`
-- `global-metadata.dat` under `assets/bin/Data/Managed/Metadata/`
-- sibling libraries such as `libunity.so`, `libmain.so`, analytics, crash, or Firebase libs
+Use `ModuleInfo`'s ELF load bias and separate readable/executable `PT_LOAD` ranges. An APK mapping
+start is not a load bias, and the span between two segments can contain unmapped gaps. Symbol
+lookup uses ShadowHook's maintained namespace-aware dynamic-symbol API. It queries already-loaded
+images; it does not load a missing target. A duplicate basename requires an exact identity.
 
-Recommended static pass:
+Validate C++ calling conventions, hidden struct returns, float registers, thunks, vtables and
+`libc++` layouts against the current binary. Exact unwind-derived extents or validated metadata
+are stronger than a prologue heuristic. A Cocos library can be named `libapp.so` and contain Lua
+statically; neither its name nor a string constant establishes a usable engine interface.
+Run scene work on the owning engine thread. Invalidate nodes/callbacks when scenes are replaced.
+Do not keep a raw object solely because its address remains readable.
 
-1. Extract the APK and identify shipped ABIs.
-2. Pair the matching ARM64 `libil2cpp.so` and `global-metadata.dat`.
-3. Generate at least two independent symbol views, for example:
-   - Il2CppDumper: `script.json`, `dump.cs`, Ghidra/IDA scripts
-   - Cpp2IL or Il2CppInspector-style output for cross-checking names and signatures
-4. Search managed names broadly, then verify each candidate in native disassembly.
-5. Import symbols into your disassembler if possible, but keep raw RVA notes too.
+## Unity
 
-Important IL2CPP details:
+`libunity.so` does not distinguish Mono from IL2CPP. The optional IL2CPP adapter requires its
+actual configured library and validated exports. Use [the compiled IL2CPP helper](ENGINE_IL2CPP.md).
+For Mono, use the matching embedding API and domain/GC lifecycle; IL2CPP handles and layouts are
+not interchangeable with Mono. See [Mono embedding](https://www.mono-project.com/docs/advanced/embedding/).
 
-- Dump RVAs are not process addresses. Runtime address is `arm64fw::module_base("libil2cpp.so") + rva`.
-- When dealing with IL2CPP games on Houdini/x86_64 emulators, you must use **Just-In-Time (JIT) Alias Caching** for any byte patching or relative trampolines. Fetch the `readable_ranges` right before you write to memory, NOT during application startup, so Houdini has time to compile the `libil2cpp.so` execution aliases.
-- Exported IL2CPP APIs can be resolved with `arm64fw::resolve_export("libil2cpp.so", "il2cpp_domain_get")`,
-  which falls back to a manual `dl_iterate_phdr` ELF lookup when ordinary `dlsym` is blocked by
-  linker namespace behavior.
-- A method name match is not enough. Confirm the function shape and callers.
-- Value types can be passed in registers, on the stack, or through hidden return buffers.
-- Field names can be semantically inverted. A field named `speed` might store an interval or
-  cooldown.
-- Obfuscated numeric wrappers should be written through the game/helper conversion routine when
-  possible.
-- Virtual and interface methods may be reached through vtables. Hooking the implementation can
-  work, but call-site or vtable strategies may be needed for polymorphic paths.
+## Lua / LuaJIT
 
-## Candidate Ranking
+Use headers/configuration matching the exact runtime. Symbols alone do not prove an ABI: Lua 5.2,
+5.3, 5.4 and LuaJIT differ in continuations, numeric types, registry indices and return signatures.
+For example, `lua_version` returns a pointer in Lua 5.2/5.3, but a number by value in Lua 5.4.
+Calling the wrong shape is not a version detector. Numeric widths can also be configured.
 
-Rank candidates before implementing:
+A Lua state belongs to its owner thread. Preserve the stack top, use the correct protected-call
+API, retain objects through registry references and invalidate the state on close/recreation.
+No universal global-state finder or loadbuffer injection snippet is shipped. See the
+[Lua 5.4 C API](https://www.lua.org/manual/5.4/manual.html#4), and select the target's own version.
 
-- High: gameplay caller xrefs, clear primitive/value-type shape, narrow class ownership, and a
-  reversible strategy.
-- Medium: good name and shape but broad side effects, UI callers, or version-sensitive fields.
-- Low: name match only, no gameplay xrefs, ambiguous ABI, or heavy shared runtime surface.
+## Godot
 
-Prefer these patch strategies in order:
+Prefer the target version's supported extension API. Godot 3 GDNative and Godot 4 GDExtension are
+not interchangeable. Obtain the matching interface header, initialization level, method signatures
+and hashes from the target's API description. `Variant`/`StringName` construction and destruction,
+precision options and object lifetime must match. A C++ mangled name does not establish these.
 
-- Wrapper: call original, adjust return value or field after original state is valid.
-- Argument rewrite: change a parameter, then call original.
-- State/timer adjustment: touch live state only after confirming comparison direction.
-- Constant return: only for simple getters or predicates with known side effects.
-- Raw byte patch: only when a small branch/constant patch is easier and safer than a function hook.
+See [GDExtension](https://docs.godotengine.org/en/stable/engine_details/engine_api/gdextension/what_is_gdextension.html)
+and the [versioned C example](https://docs.godotengine.org/en/4.6/tutorials/scripting/gdextension/gdextension_c_example.html).
 
-## Documentation Expected On Game Branches
+## Unreal Engine
 
-For each non-smoke native hook, branch docs should record:
+Use the [Unreal Android guide](ENGINE_UNREAL.md) for APK inputs, multiple engine markers, world changes and object lifetime.
 
-- managed method, native function, RVA, and ABI
-- byte signature and expected prologue
-- resolved file offset and alias addresses written on Houdini/native bridge
-- backing field offsets, if used
-- xrefs or caller evidence
-- hook strategy and runtime setting key
-- logcat evidence for install and at least one hit
-- crash or bisection notes
-- dynamic verification still needed
+## Flutter and JavaScript runtimes
 
-This keeps the universal template clean while preserving enough detail for the app-specific branch
-to be maintainable.
+- Flutter's Android embedding and platform views do not expose a universal stable Dart AOT object
+  layout. Validate the Dart/engine version, isolate and thread before native interaction. An Android
+  view hook cannot automatically see arbitrary Flutter widget state.
+- Hermes/JSC libraries alone do not prove React Native. Their C/C++/JSI interfaces and garbage
+  collection contracts are version-specific. Use the owning runtime's supported integration.
+
+These engines deliberately have no speculative drop-in adapters in the template. Add a small
+adapter only when its ABI and lifecycle can be verified on representative targets.
+
+## Evidence and tools
+
+Host ELF tools accept ELF virtual addresses, not file offsets. `deep.py va` converts offsets;
+`find_str_xref.py` and `fstart.py` report analysis candidates only. They do not establish a safe
+function boundary or hook ABI. Use IDA/JEB/runtime traces as independent evidence, preserve the
+current input identities, and keep generated APKs/dumps/databases outside source sets.

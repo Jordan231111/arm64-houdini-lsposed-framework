@@ -1,0 +1,31 @@
+name: Verify prebuilt module
+description: Match the release APK to the checkout, Android version and LSPosed metadata
+inputs:
+  apk:
+    description: Path to the built release APK
+    required: true
+  metadata:
+    description: Directory containing the checked-in module.prop and scope.list
+    default: app/src/main/resources/META-INF/xposed
+  build-tools:
+    description: Android SDK Build Tools version
+    default: 37.0.0
+  certificate:
+    description: Expected public signing certificate SHA-256
+    required: true
+  receipt:
+    description: Optional path to a release receipt
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Verify the installed identity, embedded source revision and signer
+      shell: bash
+      env:
+        MODULE_APK: ${{ inputs.apk }}
+        MODULE_METADATA: ${{ inputs.metadata }}
+        BUILD_TOOLS: ${{ inputs.build-tools }}
+        MODULE_CERT: ${{ inputs.certificate }}
+        OUTPUT_RECEIPT: ${{ inputs.receipt }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/verify_release.py"

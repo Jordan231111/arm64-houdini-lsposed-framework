@@ -1,0 +1,87 @@
+import groovy.json.JsonSlurper
+import java.security.KeyStore
+import java.security.MessageDigest
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
+
+@DisableCachingByDefault(because = 'The live signing key and certificate validity must be checked on every signing build')
+abstract class VerifySharedAndroidIdentity extends DefaultTask {
+    @Internal abstract MapProperty<String, String> getCredentials()
+
+    @TaskAction void verifyIdentity() {
+        def values = credentials.get()
+        def keyFile = new File(values.TEMPLATE_KS_PATH)
+        if (!keyFile.isAbsolute() || !keyFile.isFile()) {
+            throw new GradleException('The shared keystore must be an existing absolute path')
+        }
+        def keys = KeyStore.getInstance(keyFile, values.TEMPLATE_KS_PASS.toCharArray())
+        if (!(keys.getKey(values.TEMPLATE_KEY_ALIAS, values.TEMPLATE_KEY_PASS.toCharArray()) instanceof java.security.PrivateKey)) {
+            throw new GradleException('The shared signing alias has no private key')
+        }
+        def certificate = keys.getCertificate(values.TEMPLATE_KEY_ALIAS)
+        def actual = MessageDigest.getInstance('SHA-256').digest(certificate.encoded).encodeHex().toString()
+        if (actual != values.TEMPLATE_CERT_SHA256.toLowerCase(Locale.ROOT).replace(':', '')) {
+            throw new GradleException('The shared signing certificate differs from its configured identity')
+        }
+        certificate.checkValidity()
+    }
+}
+
+// One explicit identity for distributable APKs. Secrets stay outside the checkout.
+// Local builds use the owner-only profile; CI supplies the same values as secrets.
+def names = ['TEMPLATE_KS_PATH', 'TEMPLATE_KS_PASS', 'TEMPLATE_KEY_ALIAS',
+             'TEMPLATE_KEY_PASS', 'TEMPLATE_CERT_SHA256']
+def values = names.collectEntries { name -> [(name): providers.environmentVariable(name).orNull] }
+if (providers.gradleProperty('template.localTestSigning').orNull == 'true') {
+    throw new GradleException('Test APK signing has been removed. Use the shared signing profile.')
+}
+if (!values.values().any { it }) {
+    def profilePath = providers.environmentVariable('ANDROID_SIGNING_PROFILE').orNull ?:
+        "${System.getProperty('user.home')}/.android/signing/jordan-modules.json"
+    def profileFile = file(profilePath)
+    if (profileFile.isFile()) {
+        def profile = new JsonSlurper().parseText(providers.fileContents(layout.file(provider { profileFile })).asText.get())
+        if (profile.schema != 1 || profile.storeType != 'PKCS12') {
+            throw new GradleException('Unsupported Android signing profile')
+        }
+        def passwordFile = file(profile.passwordFile)
+        def password = providers.fileContents(layout.file(provider { passwordFile })).asText.get().replaceFirst(/\r?\n\z|\r\z/, '')
+        values = [TEMPLATE_KS_PATH: profile.keystore, TEMPLATE_KS_PASS: password,
+                  TEMPLATE_KEY_ALIAS: profile.alias, TEMPLATE_KEY_PASS: password,
+                  TEMPLATE_CERT_SHA256: profile.certificateSha256]
+    }
+}
+def missing = values.findAll { key, value -> !value }.keySet()
+if (missing) throw new GradleException("Configure the shared Android signing profile or all signing variables: ${missing}")
+def projectPin = providers.fileContents(layout.projectDirectory.file('gradle/signing-certificate.sha256')).asText.get().trim()
+if (!(projectPin ==~ /[0-9a-f]{64}/) ||
+        values.TEMPLATE_CERT_SHA256.toLowerCase(Locale.ROOT).replace(':', '') != projectPin) {
+    throw new GradleException('Signing identity differs from gradle/signing-certificate.sha256')
+}
+ext.sharedAndroidSigning = values.findAll { key, value -> value != null }.asImmutable()
+
+def verifySharedIdentity = tasks.register('verifySharedAndroidSigning', VerifySharedAndroidIdentity) {
+    group = 'verification'
+    description = 'Check the live shared signing certificate before producing any APK'
+    credentials.set(values)
+}
+
+allprojects { project ->
+    project.pluginManager.withPlugin('com.android.application') {
+        project.tasks.matching { it.name.startsWith('validateSigning') }.configureEach {
+            dependsOn(verifySharedIdentity)
+        }
+        def android = project.extensions.getByName('android')
+        android.signingConfigs.configureEach { config ->
+            config.storeFile = rootProject.file(values.TEMPLATE_KS_PATH)
+            config.storeType = 'PKCS12'
+            config.storePassword = values.TEMPLATE_KS_PASS
+            config.keyAlias = values.TEMPLATE_KEY_ALIAS
+            config.keyPassword = values.TEMPLATE_KEY_PASS
+        }
+        def shared = android.signingConfigs.maybeCreate('sharedIdentity')
+        android.buildTypes.configureEach { type -> type.signingConfig = shared }
+    }
+}

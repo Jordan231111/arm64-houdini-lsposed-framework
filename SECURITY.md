@@ -1,15 +1,9 @@
-# Security Policy
+# Security and issue reports
 
-Use this template only on apps, devices, and systems you own or are explicitly authorized to test.
+Use the template with apps and devices you own or have permission to test.
 
-## Reporting issues
+For a reproducible build or stability issue, include the module revision, Android version, device ABI, framework version, command, expected outcome and observed result. Share a minimal example using synthetic data.
 
-If you find a build, safety, or stability issue in the template, open a GitHub issue with:
+For sensitive issues, contact the maintainer privately before posting technical details. Keep signing files, credentials, account data, device identifiers, app APKs and dumps out of public reports. Redact private paths and package names in log excerpts.
 
-- Android version and ABI
-- LSPosed/Vector version
-- Gradle command used
-- Relevant logs with private package names redacted
-- Steps to reproduce
-
-Do not submit reports that include secrets, proprietary app code, paid content, bypass instructions for systems you are not authorized to test, or credentials.
+[Shared signing](SIGNING.md) · [Testing](docs/VALIDATION.md)

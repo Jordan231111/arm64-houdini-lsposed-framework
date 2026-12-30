@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LSPosedUniversalTemplate"
+rootProject.name = "Arm64HoudiniLSPosedFramework"
 include(":app")

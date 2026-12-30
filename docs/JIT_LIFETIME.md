@@ -27,12 +27,20 @@ Initial scanning has a separate deadline from the requested observation interval
 
 The tool writes `events.jsonl`, a bounded current sample in `active.json`, and a
 final `result.json` with source/input identities and cleanup. `active.json` is
-explicitly invalidated on close. A snapshot samples at most 256 entries within
+updated at most four times per second and explicitly invalidated on close. Event
+recording remains independent of that display cadence. A snapshot samples at most 256 entries within
 a 25 ms work budget and reports its total/truncation; it is not a full map dump.
 Initial map traversal uses separate bounded batches. The event budget is 100,000,
 active capacity is configurable up to 131,072, and retired history is limited to
 4,096 tokens. Hitting a coverage/resource bound invalidates the observer; narrow
 the selected ranges and start a fresh session.
+
+Byte formatting uses a fixed lookup table, and retired-token history uses a ring
+instead of shifting an array on every eviction. Three alternating baseline/new
+pairs in one Hello Neighbor process observed a 29.4% lower median initial-scan
+time per 1,000 entries (about 45,000 entries per session). All six sessions checked
+the same pinned image identities and completed cleanup. This is an external
+diagnostic startup measurement, not a game-frame-rate or general hardware claim.
 
 ## Meaning of a token
 

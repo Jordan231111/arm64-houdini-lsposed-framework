@@ -7,9 +7,13 @@ let capacity=16384,scanKind=0,scanBucket=0;
 const eventLimit=100000;
 let scanShape=null;
 const retiredOrder=[];
+let retiredCursor=0;
 const listeners=[],live=new Map(),byRecord=new Map(),tokens=new Map();
+const hexBytes=Array.from({length:256},(_,value)=>value.toString(16).padStart(2,'0'));
 function bytes(address,size) {
-  return Array.from(new Uint8Array(ptr(address).readByteArray(size)),v=>v.toString(16).padStart(2,'0')).join('');
+  const data=new Uint8Array(ptr(address).readByteArray(size));let value='';
+  for(let i=0;i<data.length;i++) value+=hexBytes[data[i]];
+  return value;
 }
 function noteId(module) {
   const base=module.base;
@@ -43,8 +47,12 @@ function retire(token,reason,details={}) {
   if(live.get(token.key)===token) live.delete(token.key);
   if(byRecord.get(token.recordAddress)===token) byRecord.delete(token.recordAddress);
   emit('retired',{token:token.id,guestPc:token.guestPc,hostEntry:token.hostEntry,recordAddress:token.recordAddress,reason,...details});
-  retiredOrder.push(token.id);
-  while(retiredOrder.length>4096) tokens.delete(retiredOrder.shift());
+  if(retiredOrder.length<4096) retiredOrder.push(token.id);
+  else {
+    tokens.delete(retiredOrder[retiredCursor]);
+    retiredOrder[retiredCursor]=token.id;
+    retiredCursor=(retiredCursor+1)%4096;
+  }
 }
 function fail(error) {
   if(broken) return;
@@ -119,7 +127,7 @@ function close() {
   if(!running&&listeners.length===0) return {stopped:true,sequence};
   running=false;
   const invalidated=live.size;
-  live.clear();byRecord.clear();tokens.clear();retiredOrder.length=0;
+  live.clear();byRecord.clear();tokens.clear();retiredOrder.length=0;retiredCursor=0;
   for(const listener of listeners.splice(0)) listener.detach();
   Interceptor.flush();
   emit('stopped',{hooksRemaining:listeners.length,invalidatesAll:true,invalidated});

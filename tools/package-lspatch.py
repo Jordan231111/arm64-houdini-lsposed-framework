@@ -29,6 +29,8 @@ def digest(path):
 def run(*arguments, env=None):
     if os.name == "nt" and arguments[0] == "apksigner":
         arguments = ("apksigner.bat", *arguments[1:])
+    if os.name == "nt" and arguments[0] == "bash":
+        arguments = (windows_bash(env), *arguments[1:])
     result = subprocess.run([str(arg) for arg in arguments], env=env, capture_output=True, text=True)
     if result.returncode:
         message = (result.stderr or result.stdout)[-2000:]
@@ -38,6 +40,26 @@ def run(*arguments, env=None):
                 message = message.replace(secret, "<redacted>")
         raise RuntimeError(f"{Path(arguments[0]).name} failed ({result.returncode}): {message}")
     return result.stdout
+
+
+def windows_bash(environment=None):
+    """Honor PATH first, then find Git Bash beside the installed Git executable."""
+    environment = os.environ if environment is None else environment
+    configured = shutil.which("bash", path=environment.get("PATH", ""))
+    if configured:
+        return configured
+    candidates = []
+    git = shutil.which("git", path=environment.get("PATH", ""))
+    if git:
+        for parent in list(Path(git).parents)[:3]:
+            candidates.extend((parent / "bin/bash.exe", parent / "usr/bin/bash.exe"))
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        if environment.get(variable):
+            candidates.append(Path(environment[variable]) / "Git/bin/bash.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError("Git Bash is unavailable; install Git for Windows or add bash.exe to PATH")
 
 
 def signer(path, *, use_manifest_sdk=False):

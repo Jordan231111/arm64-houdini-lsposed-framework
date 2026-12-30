@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 ROOT = Path(os.environ.get("TEMPLATE_TEST_ROOT", Path(__file__).resolve().parents[1]))
 SPEC = importlib.util.spec_from_file_location("packaging_tool", ROOT / "tools/package-lspatch.py")
@@ -17,6 +18,23 @@ SPEC.loader.exec_module(PACKAGING)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_bash_explicit_path_takes_priority(self):
+        with patch.object(PACKAGING.shutil, "which", return_value="configured-bash") as which:
+            self.assertEqual(PACKAGING.windows_bash({"PATH":"explicit"}), "configured-bash")
+            which.assert_called_once_with("bash", path="explicit")
+
+    def test_bash_is_discovered_beside_git(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);binary=root/'bin/bash.exe';binary.parent.mkdir();binary.write_bytes(b'fixture')
+            def which(name,**_):return str(root/'cmd/git.exe') if name=='git' else None
+            with patch.object(PACKAGING.shutil,"which",side_effect=which):
+                self.assertEqual(Path(PACKAGING.windows_bash({"PATH":"git-only"})),binary)
+
+    def test_missing_bash_has_an_actionable_error(self):
+        with patch.object(PACKAGING.shutil,"which",return_value=None):
+            with self.assertRaisesRegex(RuntimeError,"Git Bash is unavailable"):
+                PACKAGING.windows_bash({})
+
     def test_service_process_requires_explicit_build_and_private_process(self):
         base = ("org.example.game", "100", "")
         arm = (*base[:2], "config.arm64_v8a")

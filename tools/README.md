@@ -122,12 +122,29 @@ metadata is only available after initialization.
 
 ## Verified non-root bundles
 
-On Windows, put Git Bash's `bin` directory on `PATH` before running the packager;
-the pinned patcher downloader uses `bash`. Installing Git alone may expose only
-`git.exe` to PowerShell. Android build/signing tools are resolved separately.
+On Windows, the packager uses Bash from `PATH` or discovers Git Bash beside the
+installed Git executable or in the standard Git for Windows installation. If none
+is available, it reports the missing dependency before launching the downloader.
+Android build/signing tools are resolved separately.
 
 `python3 tools/package-lspatch.py --help` describes the maintained packaging command. It accepts
 one module plus original base/splits, checks scope and identity, verifies the embedded module,
 alignment and signer, and atomically publishes a SAI-compatible archive. Signing passwords stay
 in environment variables. Builds load the shared certificate profile described in
 [SIGNING.md](../SIGNING.md). See [LSPATCH_NONROOT.md](../docs/LSPATCH_NONROOT.md).
+
+## Check upstream alignment
+
+Use a local universal-template clone and an exact commit ID:
+
+```sh
+python tools/audit_upstream.py --reference /path/lsposed-universal-template \
+  --revision 1a399bf53733754780f18f9d5e9eb8baad8bbe61 --output artifacts/alignment.json
+```
+
+The read-only audit batches Git object reads, reports identical/adapted/missing
+files and records their hashes. Only UTF-8 text line endings are normalized;
+binary files are compared exactly. It does not check out the reference or claim
+ABI/behavioral equivalence. Submodules and references above its documented bounds
+are rejected explicitly. Use the [operation matrix](../docs/COMPATIBILITY.md) for
+functional parity and the [alignment guide](../docs/UNIVERSAL_ALIGNMENT.md) for intent.

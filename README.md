@@ -90,7 +90,8 @@ public static float textScale() {
 | Work with Unity or another runtime | [IL2CPP](docs/ENGINE_IL2CPP.md) · [Engine overview](docs/ENGINE_NATIVE_WORKFLOWS.md) |
 | Verify a build or try the optional sample app | [Validation](docs/VALIDATION.md) · [Test fixtures](tests/README.md) |
 | Prepare a change | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
+| Compare with the universal template | [Alignment and differences](docs/UNIVERSAL_ALIGNMENT.md) · [Repeatable source audit](tools/README.md#check-upstream-alignment) |
 
-This is a local adaptation of Nyxane’s [universal template](https://github.com/Jordan231111/lsposed-universal-template/tree/e3a6ac59c291d6ac150e31f05a92cda78cd79928). The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
+This is an ARM64 guest adaptation of Nyxane’s [universal template](https://github.com/Jordan231111/lsposed-universal-template/tree/1a399bf53733754780f18f9d5e9eb8baad8bbe61). The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 [Host requirements and Workshop publication](docs/LSPATCH_NONROOT.md#declaring-what-the-host-needs)

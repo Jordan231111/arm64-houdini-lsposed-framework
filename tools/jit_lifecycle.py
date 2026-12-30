@@ -137,6 +137,7 @@ def main():
         if a.capture and (captured['bootId']!=registry.identity['bootId'] or captured['processStart']!=registry.identity['processStart']):
             raise ValueError('Captured process lifetime ended')
         scan_begin=time.monotonic();scan_end=scan_begin+a.scan_seconds;end=None;cursor=0;complete=False
+        next_status=0
         with (work/'events.jsonl').open('w',encoding='utf-8') as events:
             while (end is None or time.monotonic()<end) and not registry.detached:
                 if not complete:
@@ -145,12 +146,18 @@ def main():
                         result['scanSeconds']=time.monotonic()-scan_begin
                         end=time.monotonic()+a.seconds
                     elif time.monotonic()>=scan_end:raise RuntimeError('Initial map scan exceeded its separate deadline')
-                snapshot=registry.snapshot()
-                temporary=work/'active.tmp';temporary.write_text(json.dumps(snapshot,indent=2)+'\n');temporary.replace(work/'active.json')
+                # Keep status publication separate from the lossless event stream.
+                # Large initial maps need many scan batches, not a full sampled
+                # revalidation/JSON rewrite after every batch.
+                if time.monotonic()>=next_status:
+                    snapshot=registry.snapshot()
+                    temporary=work/'active.tmp';temporary.write_text(json.dumps(snapshot,indent=2)+'\n');temporary.replace(work/'active.json')
+                    if snapshot.get('broken'):raise RuntimeError('Observer reported a coverage error')
+                    next_status=time.monotonic()+.25
                 batch_end=len(registry.events)
                 while cursor<batch_end:events.write(json.dumps(registry.events[cursor])+'\n');cursor+=1
                 events.flush()
-                if snapshot.get('broken'):raise RuntimeError('Observer reported a coverage error')
+                if registry.coverage_error:raise RuntimeError(registry.coverage_error)
                 time.sleep(.1 if complete else .01)
             result['final']=registry.snapshot();result['initialScanComplete']=complete
             result['passed']=complete and result['final'].get('running',False) and not result['final'].get('broken',False)

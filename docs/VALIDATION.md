@@ -23,6 +23,12 @@ done
 
 The [APK verifier](../tests/device/check_module_apks.py) checks both signers against the repository pin and compares packaged metadata with the source. Java-only APKs must contain no native libraries. The default guest APK carries one ARM64 library. For the direct ARM variant add `-Ptemplate.houdini=false` to the native build and `--direct-arm` to its check. That variant carries both ARM ABIs.
 
+CI validates pull requests and ordinary main pushes in a copied workspace using a
+temporary QA identity, preserving the checkout's production certificate pin.
+Set `PUBLISH_MODULE=true` and configure the documented production signing secrets
+only when signed APK publication is intended. That path still requires all signer,
+source-revision and metadata checks; QA APKs never enter the publication job.
+
 For native bridge checks, run the [owned guest tests](../tests/README.md#arm64-guest). See the [compatibility matrix](COMPATIBILITY.md) for scope and untested environments.
 
 [JIT lifetime checks](JIT_LIFETIME.md) separately exercise cache entry retirement,

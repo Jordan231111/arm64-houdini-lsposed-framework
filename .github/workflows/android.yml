@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -45,8 +46,8 @@ jobs:
           path: artifacts/lspatch
           key: lspatch-${{ hashFiles('tools/download-lspatch.sh') }}
 
-      - name: Package the owned host with an isolated pull request identity
-        if: github.event_name == 'pull_request'
+      - name: Validate builds and the owned host with an isolated QA identity
+        if: github.event_name == 'pull_request' || vars.PUBLISH_MODULE != 'true'
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/fixture-src"
@@ -61,10 +62,22 @@ jobs:
           TEMPLATE_CERT_SHA256=$(keytool -exportcert -alias qa -keystore "$TEMPLATE_KS_PATH" -storepass:env TEMPLATE_KS_PASS | sha256sum | cut -d' ' -f1)
           export TEMPLATE_CERT_SHA256
           echo "$TEMPLATE_CERT_SHA256" > gradle/signing-certificate.sha256
+          chmod +x ./gradlew
+          ./gradlew -Ptemplate.houdini=false \
+            :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+          python3 tests/device/check_module_apks.py --java-only false --direct-arm
+          # Serialize mode switches: debug/release cleanup can race over shared
+          # native intermediates left by a previous backend configuration.
+          for java_only in true false; do
+            ./gradlew "-Ptemplate.javaOnly=$java_only" --max-workers=1 \
+              :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+            python3 tests/device/check_module_apks.py --java-only "$java_only"
+          done
           python3 tests/device/build_embedded_fixture.py --output "$RUNNER_TEMP/fixture"
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- gradle/signing-certificate.sha256
 
       - name: Verify the shared signing identity
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
         env:
           TEMPLATE_KS_BASE64: ${{ secrets.TEMPLATE_KS_BASE64 }}
           TEMPLATE_KS_PASS: ${{ secrets.TEMPLATE_KS_PASS }}
@@ -77,7 +90,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build and lint Java-only and native APKs
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
         run: |
           ./gradlew -Ptemplate.houdini=false \
             :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
@@ -85,14 +98,14 @@ jobs:
           python3 tests/device/check_module_apks.py --java-only false --direct-arm
           # Keep the published guest release last. All modes use the same output names.
           for java_only in true false; do
-            ./gradlew "-Ptemplate.javaOnly=$java_only" \
+            ./gradlew "-Ptemplate.javaOnly=$java_only" --max-workers=1 \
               :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
               --stacktrace --warning-mode all
             python3 tests/device/check_module_apks.py --java-only "$java_only"
           done
 
       - name: Verify the signed fixture including MicroG and a separate split
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
         run: |
           file="$RUNNER_TEMP/companion.apk"
           curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/8.0.5/microg-8.0.5-icon-arm64-v8a.apk
@@ -106,7 +119,7 @@ jobs:
           done
 
       - name: Check the release version and source identity
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && vars.PUBLISH_MODULE == 'true'
         uses: ./.github/actions/verify-release
         with:
           apk: app/build/outputs/apk/release/app-release.apk

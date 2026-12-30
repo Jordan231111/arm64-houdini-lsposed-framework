@@ -6,6 +6,8 @@
 
 [Unreal reflection, owned plugin reload and live JIT observations](ADVANCED_GUEST.md)
 
+[Pinned JIT entry lifetimes, eviction observations and interpreter transitions](JIT_LIFETIME.md)
+
 [Optional custom-native, IL2CPP and Unreal starters](../examples/README.md)
 
 ## How the template works

@@ -25,6 +25,11 @@ The [APK verifier](../tests/device/check_module_apks.py) checks both signers aga
 
 For native bridge checks, run the [owned guest tests](../tests/README.md#arm64-guest). See the [compatibility matrix](COMPATIBILITY.md) for scope and untested environments.
 
+[JIT lifetime checks](JIT_LIFETIME.md) separately exercise cache entry retirement,
+record reuse, interpreter transitions and observer/process exit. Engine tests
+distinguish retained-VM scene unload, real shutdown/fresh-process initialization,
+and owned plugin binary reload; one result cannot establish all three.
+
 ## Test a feature
 
 | Step | Evidence to keep |
@@ -51,6 +56,7 @@ For an embedded bundle, verify the module digest, split set, signer and receipt.
 | Several engine names appear | Compare ABI and evidence origin in the [app record](APP_RECORD.md). |
 | Status says waiting or no adapters | Check the [group definitions and readiness events](FEATURE_ADAPTERS.md#readiness-and-ownership). The template starts with no app-specific groups. |
 | An embedded app still runs an older module | Confirm its bundle receipt. Replacing the standalone module does not update an embedded copy. |
+| A target exits before or after module startup | Compare an ordinary launch with a minimal scoped module, and inventory other automatic instrumentation targeting that process. Keep these results separate from native feature checks. Package hiding does not establish runtime-hook compatibility. |
 
 ## Measure performance
 

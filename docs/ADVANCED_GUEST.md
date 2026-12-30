@@ -79,6 +79,13 @@ scope's shutdown guard. A real-app injected callback failure passed guard retent
 restart rejection, release/drain, original-entry restoration and rebind arming.
 Coordinate teardown and inspect failures before destroying the VM.
 
+Real Activity teardown also passed in AllRelic and Epic Conquest 2: three full
+shutdown/fresh-process cycles each, with an active managed call and two roots.
+The production shutdown barrier waited through a 120 ms held scope, rejected late
+admission, drained roots and rejected stale metadata before process exit. The
+fixture never invoked engine shutdown directly. This establishes those actual
+shutdown paths; it does not establish an arbitrary foreign image replacement.
+
 AllRelic and Epic Conquest 2 each passed **five epochs and two real Unity unload/resume callbacks
 in one process**, including a held-scope stop timeout, retained shutdown guard, rejected premature
 restart, cleanup and another 30 seconds alive. The fixture now uses an external foreground handoff;
@@ -146,6 +153,11 @@ stream. Universal instruction attribution, all bridges and generic execution bre
 established. Issue #1's universal-debugger interpretation remains broader than this tested API.
 
 ## Quiescent mapping checkpoints
+
+The separate [live entry lifetime registry](JIT_LIFETIME.md) now observes pinned
+native publication/removal/block-release callbacks and rejects retired tokens.
+It bootstraps existing entries and explicitly handles observer/process lifetimes.
+It complements the following point-in-time checkpoint; neither is an execution lease.
 
 `check_jit_capture.py --snapshot-helper` compares captured byte identities and permissions while
 every target thread is stopped. The separate [helper](../tools/native/verify_snapshot.cpp) uses a

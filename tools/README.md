@@ -89,6 +89,12 @@ Xrefs/prologues are heuristics: verify candidates against disassembly and the ta
 
 ## Dynamic inspection
 
+The optional [entry lifetime registry](../docs/JIT_LIFETIME.md) adds pinned native
+cache publication/removal/block-release observations, non-reusable lifetime
+tokens, initial scanning and process-exit invalidation. `jit_lifecycle.py --help`
+describes range selection and bounded sessions. Frida remains an external tool
+dependency. Entry tokens do not identify every instruction or lease executable code.
+
 The optional [live JIT collector](../docs/ADVANCED_GUEST.md#bounded-live-jit-observation) uses
 `build_htrace.py` and `live_jit.py` with an external pinned provider. It records bounded observed
 memory-access pairs, rejected candidates, exact input identities and detach/restoration evidence.

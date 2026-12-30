@@ -4,8 +4,9 @@ Build an API 102 Android module with a floating settings menu for an app you own
 
 The guest backend provides native inspection/data helpers, checked four-byte and pointer-slot
 hooks with call-original and restoration, drained IL2CPP engine epochs, reviewed-profile Unreal
-reflection with adapter retirement, and owner-controlled plugin reload. A separate diagnostic tool captures bounded
-[live JIT observations](docs/ADVANCED_GUEST.md#bounded-live-jit-observation). The shipped module
+reflection with adapter retirement, and owner-controlled plugin reload. Separate diagnostics provide bounded
+[instruction observations](docs/ADVANCED_GUEST.md#bounded-live-jit-observation) and pinned
+[JIT entry lifetime tracking](docs/JIT_LIFETIME.md). The shipped module
 has no app-specific features. Start with an [optional native, IL2CPP or Unreal adapter](examples/README.md)
 and check the operation-level limits before treating a runtime load as a working feature.
 

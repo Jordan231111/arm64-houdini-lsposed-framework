@@ -95,8 +95,9 @@ public exports, hooks a completed managed invocation as readiness evidence, veri
 metadata on a guest-created worker and retires the runtime before the shutdown original is
 called after managed calls/roots drain. The readiness hook is removed after success. Controller
 stop/drain/start supports fresh epochs while the engine retains its image. Actual Unity unload/
-resume cycles and an active-call timeout were exercised; arbitrary physical replacement and full
-shutdown races remain outside that evidence. See [engine epochs](ADVANCED_GUEST.md#retained-engine-epochs).
+resume cycles, an active-call timeout, and real full shutdown with held calls/roots were exercised
+in two Unity apps. Fresh-process initialization passed between shutdown cycles. Arbitrary foreign
+physical replacement remains outside that evidence. See [engine epochs](ADVANCED_GUEST.md#retained-engine-epochs).
 
 Managed work must use an attached guest worker or the engine's validated owning thread.
 Direct host Frida-thread calls were not a reliable substitute on this image. The production

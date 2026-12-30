@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "hostArchitecture": "x64",
+  "houdiniBuildId": "9534e5d5bc1633fd1d9ebfcb40d3a1acec53a177",
+  "tcbBuildId": "577b00d0c922cf9287934dc6a346ae4001dd922e",
+  "mapRootRva": "0xa0ea20",
+  "recordSize": 24,
+  "hooks": [
+    {
+      "kind": "publish",
+      "rva": "0x4fdf40",
+      "bytes": "4989f0488d05d60a510033c985d24889"
+    },
+    {
+      "kind": "remove",
+      "rva": "0x4fdf60",
+      "bytes": "33c9488d05b70a510085d24889fe488b"
+    },
+    {
+      "kind": "releaseBlock",
+      "rva": "0x303f20",
+      "bytes": "41574989ffe8560400004c89ffe88e79"
+    },
+    {
+      "kind": "rewriteRecord",
+      "rva": "0x3012f0",
+      "bytes": "415753554889fd0fb64d054889f348b8"
+    }
+  ]
+}

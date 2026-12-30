@@ -249,6 +249,20 @@ Keep engine-family results separate in the [matrix](../docs/COMPATIBILITY.md). T
 [application example](../examples/README.md) is an additional gameplay acceptance case, not
 part of the shipped module or a substitute for the generic native/Unreal checks.
 
+For real engine shutdown, build a unique QA module with
+`build_guest_lifecycle_fixture.py --package PACKAGE --qa-signing /path/qa.json
+--shutdown --output /new/fixture`, then run `check_guest_shutdown.py --device DEVICE
+--fixture /new/fixture/fixture.json --restart-target --cycles 3 --output /new/result.json`.
+The generic fixture requests the Unity-owning Activity's normal teardown. It never
+directly calls `il2cpp_shutdown`. A managed call/root stays active for 120 ms after
+the real retirement callback; the production barrier must wait, reject late
+admission and drain roots. Each cycle must exit and the next must initialize in
+a new process. This is separate from retained-VM scene unload/resume and from
+arbitrary in-process engine binary replacement.
+
+External JIT entry lifetime and real-app restart tests are documented in
+[JIT_LIFETIME.md](../docs/JIT_LIFETIME.md). They do not add Frida to any shipped APK.
+
 The native feature suite covers failed installation/removal, dependency resource retention,
 retirement, rapid coalesced updates and graphs spanning several atomic gate words.
 The IL2CPP fixture also checks that metadata failure removes the temporary invocation probe

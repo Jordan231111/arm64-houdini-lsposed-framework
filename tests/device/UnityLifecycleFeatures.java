@@ -159,6 +159,11 @@ public final class ModuleFeatures {
                             // The Activity's actual onStart/onResume sequence owns
                             // the player transition. Never race it with a manual
                             // resume on the old/background Activity.
+                        } else if(command.startsWith("quit:")) {
+                            Activity owner=activity.get();
+                            if(owner==null) throw new IllegalStateException("No current Unity Activity");
+                            event("quit-request:"+owner.getClass().getName());
+                            owner.finishAndRemoveTask();
                         }
                     }
                 } catch(Exception error) { event("java-error:"+error); }
